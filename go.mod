@@ -3,7 +3,7 @@ module github.com/crowquillx/silo-shoko-plugin
 go 1.26.0
 
 require (
-	github.com/Silo-Server/silo-plugin-sdk v0.32.1
+	github.com/Silo-Server/silo-plugin-sdk v0.40.0
 	github.com/minio/minio-go/v7 v7.4.1
 	golang.org/x/net v0.60.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa
@@ -30,6 +30,7 @@ require (
 	github.com/oklog/run v1.1.0 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect
 	github.com/rs/xid v1.6.0 // indirect
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/tinylib/msgp v1.6.4 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
