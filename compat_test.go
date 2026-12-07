@@ -681,7 +681,8 @@ func TestUnusableSettingsAreReportedByCallsNotByConfigure(t *testing.T) {
 		want   string
 	}{
 		{"no settings", nil, "shokoanime: not configured: connection config is required"},
-		{"empty settings", map[string]any{}, "shokoanime: not configured: managed_folder_map is required"},
+		{"empty settings", map[string]any{}, "shokoanime: not configured: connection config is required"},
+		{"blank settings", map[string]any{"base_url": "", "api_key": "", "vfs_root": "", "managed_folder_map": ""}, "shokoanime: not configured: connection config is required"},
 		{"missing URL", complete(map[string]any{"base_url": nil}), "shokoanime: not configured: base_url is required"},
 		{"bad URL", complete(map[string]any{"base_url": "shoko:8111"}), "shokoanime: not configured: base_url must be an http or https URL"},
 		{"missing API key", complete(map[string]any{"api_key": ""}), "shokoanime: not configured: api_key is required"},
@@ -735,6 +736,17 @@ func TestUnusableSettingsAreReportedByCallsNotByConfigure(t *testing.T) {
 					_, err := (&scanSourceServer{runtime: runtime}).PollChanges(ctx, &pluginv1.PollChangesRequest{CapabilityId: "shoko"})
 					return err
 				},
+			}
+			if strings.Contains(tt.want, "connection config is required") {
+				// Nothing is set yet, as on a new installation, which Silo
+				// runs the task on once. That run completes and says so.
+				for _, name := range []string{"task", "dry run"} {
+					delete(calls, name)
+				}
+				out, err := (&scheduledTaskServer{runtime: runtime}).Run(ctx, &pluginv1.RunScheduledTaskRequest{TaskKey: "reconcile"})
+				if err != nil || out.GetOutput().GetFields()["status"].GetStringValue() != "not_configured" {
+					t.Errorf("task before any settings = %v, %v; want a not_configured output", out, err)
+				}
 			}
 			for name, call := range calls {
 				if err := call(); err == nil || !strings.Contains(err.Error(), "not configured: ") || !strings.Contains(err.Error(), tt.want) {

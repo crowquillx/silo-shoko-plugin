@@ -162,3 +162,31 @@ func TestAdminReleasesEpisodeIDs(t *testing.T) {
 		t.Fatalf("ReleaseEpisodeIDs for an unknown show = %d, %v, %v", released, found, err)
 	}
 }
+
+func TestCatalogProfilePrefersThePrimaryProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name, profiles, want string
+	}{
+		// Silo shows folder paths only to the primary profile, which a PIN
+		// does not keep an API key from.
+		{"primary with a PIN", `{"items":[{"id":"p-other"},{"id":"p-main","is_primary":true,"has_pin":true}]}`, "p-main"},
+		{"no primary marked", `{"items":[{"id":"p-kid","is_child":true},{"id":"p-pin","has_pin":true},{"id":"p-open"}]}`, "p-open"},
+		{"only restricted profiles", `{"items":[{"id":"p-kid","is_child":true},{"id":"p-pin","has_pin":true}]}`, "p-pin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v2/profiles" {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(tc.profiles))
+			}))
+			defer server.Close()
+			admin := NewAdmin(AdminConfig{BaseURL: server.URL, APIKey: "sa_admin"}, nil)
+			got, err := admin.catalogProfile(context.Background())
+			if err != nil || got != tc.want {
+				t.Fatalf("catalogProfile = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}

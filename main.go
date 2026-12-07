@@ -412,6 +412,17 @@ func (s *runtimeServer) notConfiguredLocked(ready bool) error {
 	return nil
 }
 
+// awaitingSettings reports whether no settings have been entered yet, as on a
+// new installation, rather than settings that cannot be used.
+func (s *runtimeServer) awaitingSettings() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.configErr != nil {
+		return errors.Is(s.configErr, config.ErrNotConfigured)
+	}
+	return s.engine == nil
+}
+
 func (s *runtimeServer) state() (config.Connection, *shoko.Client, *vfs.Reconciler, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -987,6 +998,19 @@ type scheduledTaskServer struct {
 func (s *scheduledTaskServer) Run(ctx context.Context, req *pluginv1.RunScheduledTaskRequest) (*pluginv1.RunScheduledTaskResponse, error) {
 	if !isReconcileTaskKey(req.GetTaskKey()) {
 		return nil, fmt.Errorf("shokoanime: unsupported scheduled task %q", req.GetTaskKey())
+	}
+	if s.runtime.awaitingSettings() {
+		// Silo runs a task that has no schedule once when the plugin is
+		// installed, before anyone could enter its settings. That run is not
+		// a failure.
+		output, err := structpb.NewStruct(map[string]any{
+			"status":  "not_configured",
+			"message": "Enter the Shoko server URL, API key, VFS output root and managed-folder path map in the plugin's settings, then run this task again.",
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &pluginv1.RunScheduledTaskResponse{Output: output}, nil
 	}
 	dryRun := false
 	if req.GetInput() != nil {

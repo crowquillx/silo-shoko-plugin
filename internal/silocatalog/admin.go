@@ -251,11 +251,14 @@ func (a *Admin) ReleaseEpisodeIDs(ctx context.Context, seriesID string) (release
 }
 
 // catalogProfile returns the profile to read Silo's catalog as: the API key
-// owner's first profile that is not a child's, has no PIN and is not limited
-// to some libraries, or else their first profile that is not a child's. Silo's
-// catalog endpoints require a profile and show only what it may see. It is
-// looked up once; "" means Silo listed no usable profile, and requests go
-// without one.
+// owner's primary profile, or, when Silo marks none, their first profile that
+// is not a child's, has no PIN and is not limited to some libraries, or else
+// their first profile that is not a child's. Silo's catalog endpoints require
+// a profile and show only what it may see, and since
+// Silo-Server/silo-server#3999 they show folder and file paths only to an
+// administrator acting as their primary profile. A PIN does not stop an API
+// key from reading as a profile. It is looked up once; "" means Silo listed
+// no usable profile, and requests go without one.
 func (a *Admin) catalogProfile(ctx context.Context) (string, error) {
 	a.profileMu.Lock()
 	defer a.profileMu.Unlock()
@@ -265,6 +268,7 @@ func (a *Admin) catalogProfile(ctx context.Context) (string, error) {
 	var response struct {
 		Items []struct {
 			ID                string   `json:"id"`
+			IsPrimary         bool     `json:"is_primary"`
 			IsChild           bool     `json:"is_child"`
 			HasPIN            bool     `json:"has_pin"`
 			AllowedLibraryIDs []string `json:"allowed_library_ids"`
@@ -273,6 +277,12 @@ func (a *Admin) catalogProfile(ctx context.Context) (string, error) {
 	status, err := a.do(ctx, http.MethodGet, "/api/v2/profiles", nil, &response)
 	if err != nil || status == http.StatusNotFound {
 		return "", err
+	}
+	for _, profile := range response.Items {
+		if profile.ID != "" && profile.IsPrimary {
+			a.profile = profile.ID
+			return a.profile, nil
+		}
 	}
 	fallback := ""
 	for _, profile := range response.Items {

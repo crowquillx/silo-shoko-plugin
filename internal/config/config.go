@@ -48,6 +48,9 @@ type Connection struct {
 
 // Decode reads the plugin's global config entry. Unknown entries are ignored
 // so a host can retain future settings while this binary is being upgraded.
+//
+// It returns ErrNotConfigured when none of the required settings is set yet,
+// as on a new installation.
 func Decode(entries []*pluginv1.ConfigEntry) (Connection, error) {
 	var raw map[string]any
 	for _, entry := range entries {
@@ -58,7 +61,7 @@ func Decode(entries []*pluginv1.ConfigEntry) (Connection, error) {
 		break
 	}
 	if raw == nil {
-		return Connection{}, errors.New("shokoanime: connection config is required")
+		return Connection{}, ErrNotConfigured
 	}
 	return decodeRaw(raw)
 }
@@ -78,9 +81,16 @@ func DecodeJSON(data []byte) (Connection, error) {
 	return decodeRaw(raw)
 }
 
+// ErrNotConfigured means no required setting is set yet, as on a new
+// installation, rather than that a setting is wrong.
+var ErrNotConfigured = errors.New("shokoanime: connection config is required")
+
 func decodeRaw(raw map[string]any) (Connection, error) {
 	if raw == nil {
-		return Connection{}, errors.New("shokoanime: connection config is required")
+		return Connection{}, ErrNotConfigured
+	}
+	if stringValue(raw, "base_url") == "" && stringValue(raw, "api_key") == "" && stringValue(raw, "vfs_root") == "" && stringValue(raw, "managed_folder_map") == "" {
+		return Connection{}, ErrNotConfigured
 	}
 	cfg := Connection{
 		BaseURL:      stringValue(raw, "base_url"),
