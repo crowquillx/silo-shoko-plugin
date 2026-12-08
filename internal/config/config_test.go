@@ -151,14 +151,14 @@ func TestDecodeLiveUpdatesAndSiloRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.LiveUpdates || cfg.SiloBaseURL != "" || cfg.SiloAPIKey != "" || cfg.IntroDBAPIKey != "" || cfg.ShortSeasonTitles {
+	if !cfg.LiveUpdates || cfg.SiloBaseURL != "" || cfg.SiloAPIKey != "" || cfg.IntroDBAPIKey != "" || cfg.ShortSeasonTitles || !cfg.Animap {
 		t.Fatalf("defaults = %#v", cfg)
 	}
-	cfg, err = decode(map[string]any{"live_updates": false, "silo_base_url": "http://silo:8080/", "silo_api_key": "sa_key", "introdb_api_key": " tidb_key ", "short_season_titles": true})
+	cfg, err = decode(map[string]any{"live_updates": false, "silo_base_url": "http://silo:8080/", "silo_api_key": "sa_key", "introdb_api_key": " tidb_key ", "short_season_titles": true, "animap": false})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.LiveUpdates || cfg.SiloBaseURL != "http://silo:8080" || cfg.SiloAPIKey != "sa_key" || cfg.IntroDBAPIKey != "tidb_key" || !cfg.ShortSeasonTitles {
+	if cfg.LiveUpdates || cfg.SiloBaseURL != "http://silo:8080" || cfg.SiloAPIKey != "sa_key" || cfg.IntroDBAPIKey != "tidb_key" || !cfg.ShortSeasonTitles || cfg.Animap {
 		t.Fatalf("decoded = %#v", cfg)
 	}
 	for _, extra := range []map[string]any{

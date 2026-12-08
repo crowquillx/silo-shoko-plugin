@@ -17,6 +17,7 @@ import (
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	"github.com/crowquillx/silo-shoko-plugin/internal/introdb"
+	"github.com/crowquillx/silo-shoko-plugin/internal/reconcile"
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 )
 
@@ -41,13 +42,17 @@ var imdbIDPattern = regexp.MustCompile(`^tt[0-9]{7,8}$`)
 
 // markerServer looks markers up in TheIntroDB. Silo numbers a Shoko VFS
 // episode by its place in the Shoko group, which is not TMDB's or TVDB's
-// numbering, so an episode Shoko knows by its TMDB ID is looked up by that
-// TMDB episode's own show, season and number. Other episodes are looked up as
-// Silo numbers them, but only when Silo says that numbering is TVDB's or
-// TMDB's.
+// numbering. So a Shoko VFS episode is looked up first where animap places
+// its AniDB episode on TheTVDB, then, when animap cannot say, by the TMDB
+// episode Shoko links it to, in that TMDB episode's own show, season and
+// number. Other episodes are looked up as Silo numbers them, but only when
+// Silo says that numbering is TVDB's or TMDB's.
 type markerServer struct {
 	pluginv1.UnimplementedMarkerProviderServer
 	runtime *runtimeServer
+	// view overrides the VFS plan and Shoko data the episode is found in, in
+	// tests.
+	view func() (*reconcile.View, error)
 
 	mu       sync.Mutex
 	episodes map[tmdbEpisodeKey]tmdbEpisodeEntry
@@ -85,11 +90,24 @@ func (s *markerServer) FetchMarkers(ctx context.Context, req *pluginv1.FetchMark
 		return &pluginv1.FetchMarkersResponse{}, nil
 	}
 	duration := secondsToDuration(req.GetDurationSeconds())
-	media, err := s.runtime.introDB(cfg.IntroDBAPIKey).Lookup(ctx, target, duration.Milliseconds())
+	media, err := s.runtime.introDB(cfg.IntroDBAPIKey).Lookup(ctx, target.Target, duration.Milliseconds())
 	if err != nil {
 		return nil, markerError(err)
 	}
-	return &pluginv1.FetchMarkersResponse{Markers: markerSegments(media, duration)}, nil
+	markers := markerSegments(media, duration)
+	if target.animap {
+		for _, marker := range markers {
+			marker.Algorithm = animapMarkerAlgorithm
+		}
+	}
+	return &pluginv1.FetchMarkersResponse{Markers: markers}, nil
+}
+
+// markerTarget is how to ask TheIntroDB for an item, and whether animap
+// chose it.
+type markerTarget struct {
+	introdb.Target
+	animap bool
 }
 
 // SubmitMarker is never called: the manifest declares the provider fetch-only.
@@ -103,10 +121,28 @@ func (s *markerServer) GetMarkerProviderStats(context.Context, *pluginv1.GetMark
 
 // target chooses how to ask TheIntroDB for the item. ok is false when the item
 // cannot be addressed without risking another episode's markers.
-func (s *markerServer) target(ctx context.Context, client *shoko.Client, req *pluginv1.FetchMarkersRequest) (introdb.Target, bool, error) {
+//
+// An episode of a Shoko VFS library is tried in this order:
+//  1. animap: where animap states the AniDB episode lands on TheTVDB, or the
+//     TMDB movie it is. When animap states it lands nowhere, it gets no
+//     markers.
+//  2. Shoko: the show, season and number of the TMDB episode Shoko links it to.
+//  3. Silo: Silo's own numbers, when Silo says they are TVDB's or TMDB's.
+//  4. animap's placement that rests only on Anime-Lists' default.
+//
+// A movie is looked up by the TMDB movie animap names for it when Silo has no
+// TMDB ID for it, and otherwise by its own IDs.
+func (s *markerServer) target(ctx context.Context, client *shoko.Client, req *pluginv1.FetchMarkersRequest) (markerTarget, bool, error) {
 	series := req.GetExternalIds()
 	switch strings.ToLower(strings.TrimSpace(req.GetItemType())) {
 	case "movie":
+		if numericID(series.GetTmdbId()) == "" {
+			if index := s.runtime.animapIndex(); index != nil {
+				if id, ok := animapMovie(index, s.findAniDBEpisodes(req, true)); ok {
+					return markerTarget{Target: introdb.Target{Param: "tmdb_id", ID: strconv.Itoa(id)}, animap: true}, true, nil
+				}
+			}
+		}
 		// TheIntroDB keys titles by TVDB and converts the other IDs itself.
 		for _, candidate := range []struct{ param, id string }{
 			{"tvdb_id", numericID(series.GetTvdbId())},
@@ -114,23 +150,39 @@ func (s *markerServer) target(ctx context.Context, client *shoko.Client, req *pl
 			{"imdb_id", imdbID(series.GetImdbId())},
 		} {
 			if candidate.id != "" {
-				return introdb.Target{Param: candidate.param, ID: candidate.id}, true, nil
+				return markerTarget{Target: introdb.Target{Param: candidate.param, ID: candidate.id}}, true, nil
 			}
 		}
-		return introdb.Target{}, false, nil
+		return markerTarget{}, false, nil
 	case "episode":
 	default:
-		return introdb.Target{}, false, nil
+		return markerTarget{}, false, nil
 	}
 
 	numbering := strings.ToLower(strings.TrimSpace(req.GetEpisodeNumbering()))
 	siloNumbersByProvider := numbering == "tvdb" || numbering == "tmdb"
+	var fallback markerTarget
+	hasFallback := false
+	if !siloNumbersByProvider {
+		if index := s.runtime.animapIndex(); index != nil {
+			placement := animapPlace(index, s.findAniDBEpisodes(req, false))
+			switch placement.answer {
+			case animapLands:
+				return markerTarget{Target: placement.target, animap: true}, true, nil
+			case animapNowhere:
+				return markerTarget{}, false, nil
+			}
+			if placement.hasFallback {
+				fallback, hasFallback = markerTarget{Target: placement.fallback, animap: true}, true
+			}
+		}
+	}
 	if id, err := strconv.Atoi(numericID(req.GetEpisodeExternalIds().GetTmdbId())); err == nil && id > 0 {
 		episode, found, err := s.tmdbEpisode(ctx, client, id)
 		// Silo's own numbers are right when they are TVDB's or TMDB's, so a
 		// Shoko outage only holds back episodes that need Shoko's numbering.
 		if err != nil && !siloNumbersByProvider {
-			return introdb.Target{}, false, err
+			return markerTarget{}, false, err
 		}
 		if err == nil && found {
 			return episodeTarget("tmdb_id", strconv.Itoa(episode.ShowID), episode.SeasonNumber, episode.EpisodeNumber)
@@ -143,16 +195,24 @@ func (s *markerServer) target(ctx context.Context, client *shoko.Client, req *pl
 	case "tmdb":
 		return episodeTarget("tmdb_id", numericID(series.GetTmdbId()), season, number)
 	}
+	if hasFallback {
+		return fallback, true, nil
+	}
 	// Silo's numbers follow neither provider, as in a Shoko VFS library, so
 	// they would name some other episode.
-	return introdb.Target{}, false, nil
+	return markerTarget{}, false, nil
 }
 
-func episodeTarget(param, id string, season, number int) (introdb.Target, bool, error) {
+func episodeTarget(param, id string, season, number int) (markerTarget, bool, error) {
+	target, ok := tvdbOrTMDBEpisode(param, id, season, number)
+	return markerTarget{Target: target}, ok, nil
+}
+
+func tvdbOrTMDBEpisode(param, id string, season, number int) (introdb.Target, bool) {
 	if id == "" || season < 0 || season > 1000 || number < 1 || number > 10000 {
-		return introdb.Target{}, false, nil
+		return introdb.Target{}, false
 	}
-	return introdb.Target{Param: param, ID: id, Episode: true, Season: season, Number: number}, true, nil
+	return introdb.Target{Param: param, ID: id, Episode: true, Season: season, Number: number}, true
 }
 
 // tmdbEpisode returns where a TMDB episode sits in its show, from Shoko.
