@@ -21,6 +21,8 @@ const (
 	crawlStateName       = ".shokoanime-crawl-state.json"
 	snapshotName         = ".shokoanime-snapshot.json"
 	liveStatusName       = ".shokoanime-live-status.json"
+	animapName           = ".shokoanime-animap.json"
+	animapStateName      = ".shokoanime-animap-state.json"
 	maxJournalLineBytes  = 1 << 20
 )
 
@@ -74,6 +76,16 @@ func SnapshotPath(root string) string {
 // for an administrator to read without running the reconcile task.
 func LiveStatusPath(root string) string {
 	return filepath.Join(filepath.Clean(root), liveStatusName)
+}
+
+// AnimapPath returns where the last good copy of animap's mapping is kept,
+// and AnimapStatePath where its release, checksum and sync status are.
+func AnimapPath(root string) string {
+	return filepath.Join(filepath.Clean(root), animapName)
+}
+
+func AnimapStatePath(root string) string {
+	return filepath.Join(filepath.Clean(root), animapStateName)
 }
 
 // ErrUnusableMarker means a marker is not a position in this journal: it is

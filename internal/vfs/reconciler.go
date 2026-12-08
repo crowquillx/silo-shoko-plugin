@@ -354,7 +354,7 @@ func (r *Reconciler) validatePlan(plan topology.Plan, trusted Manifest) (map[str
 			})
 			continue
 		}
-		if filepath.Clean(linkPath) == filepath.Clean(r.manifestPath) || filepath.Clean(linkPath) == filepath.Clean(r.journalPath) || filepath.Clean(linkPath) == filepath.Clean(r.statePath) || filepath.Clean(linkPath) == filepath.Clean(SnapshotPath(r.config.Root)) || filepath.Clean(linkPath) == filepath.Clean(LiveStatusPath(r.config.Root)) || filepath.Clean(linkPath) == filepath.Clean(r.lockPath) || filepath.Clean(linkPath) == filepath.Clean(r.themeStatePath()) {
+		if filepath.Clean(linkPath) == filepath.Clean(r.manifestPath) || filepath.Clean(linkPath) == filepath.Clean(r.journalPath) || filepath.Clean(linkPath) == filepath.Clean(r.statePath) || filepath.Clean(linkPath) == filepath.Clean(SnapshotPath(r.config.Root)) || filepath.Clean(linkPath) == filepath.Clean(LiveStatusPath(r.config.Root)) || filepath.Clean(linkPath) == filepath.Clean(r.lockPath) || filepath.Clean(linkPath) == filepath.Clean(r.themeStatePath()) || filepath.Clean(linkPath) == AnimapPath(r.config.Root) || filepath.Clean(linkPath) == AnimapStatePath(r.config.Root) {
 			return nil, nil, errors.New("vfs: plan cannot own plugin state file")
 		}
 		item := ManifestItem{LogicalPath: entry.LogicalPath, TargetPath: target}

@@ -114,9 +114,12 @@ Silo's online marker lookups address an episode by its show's TMDB, TVDB or IMDb
 
 The plugin adds its own marker provider, **TheIntroDB (Shoko numbering)**, which looks markers up in TheIntroDB the right way:
 
-- A Shoko VFS episode is looked up by the TMDB episode Shoko links it to. The plugin asks Shoko where that TMDB episode sits in its show (`GET /api/v3/TMDB/Episode/<id>` in TMDB's default order), then asks TheIntroDB for that show, season and episode.
-- An episode Shoko has no TMDB link for gets no markers from this provider. Its number would name some other episode.
-- An episode from another library is looked up as Silo numbers it, as long as Silo says that numbering is TVDB's or TMDB's. A movie is looked up by its IDs. The provider can therefore replace the stock one for every library.
+- A Shoko VFS episode is first looked up where [animap](https://github.com/cplieger/animap) places its AniDB episode on TheTVDB. The plugin finds the episode's file in the VFS by its size and its season and number there, takes its AniDB anime, the one in the link name's `[AniDB Anime=<id>]`, and its AniDB episode type and number from Shoko, and asks TheIntroDB for the TheTVDB series, season and episode animap gives. Koyomimonogatari episode 3 is looked up as Monogatari's S00E23, whatever season it is in the Shoko group. An AniDB episode that animap says is a TMDB movie, such as a film in a group, is looked up as that movie.
+- When animap says the episode is on no TheTVDB episode, the episode gets no markers. When animap cannot say, because it does not know the anime, the episode spans several TheTVDB episodes, another AniDB episode shares its TheTVDB episode, or its placement rests only on Anime-Lists' default, the plugin goes on to Shoko's TMDB link.
+- Otherwise a Shoko VFS episode is looked up by the TMDB episode Shoko links it to. The plugin asks Shoko where that TMDB episode sits in its show (`GET /api/v3/TMDB/Episode/<id>` in TMDB's default order), then asks TheIntroDB for that show, season and episode.
+- An episode Shoko has no TMDB link for is looked up at animap's default placement when there is one, and otherwise gets no markers from this provider. Its number would name some other episode.
+- An episode from another library is looked up as Silo numbers it, as long as Silo says that numbering is TVDB's or TMDB's. A movie is looked up by its IDs, or, when Silo has no TMDB ID for it and its file is an AniDB movie in Shoko, by the TMDB movie animap names. The provider can therefore replace the stock one for every library.
+- Markers found through animap are marked with the algorithm `introdb:v4:animap` in Silo, and the others with `introdb:v4:shoko`.
 - Credits and previews are kept only when TheIntroDB timed them on a release within 5 minutes of the file's length. Intros and recaps are kept either way.
 - The provider only fetches. It never submits markers to TheIntroDB.
 
@@ -129,6 +132,18 @@ To use it:
 Lookups work without an account, but TheIntroDB currently allows 5,000 anonymous lookups a day, so a first sync of a large library takes several days. Silo's **Sync online markers** task resumes where the budget ran out. A key from your theintrodb.org account, entered as **TheIntroDB API key** in the plugin settings, raises the daily lookup budget. When TheIntroDB asks clients to slow down, the plugin tells Silo to pause the provider for that long.
 
 Online markers outrank local detections in Silo. The exception is a local marker taken from the file's own chapters, which an online marker only replaces when TheIntroDB rates it at least as high.
+
+### animap
+
+animap is a mapping of AniDB anime and episodes to TheTVDB episodes and TMDB movies, checked against AniDB, TheTVDB and TMDB and rebuilt each week. **Use animap episode mappings** in the plugin settings turns it on or off; it is on by default. When it is on, the plugin:
+
+- checks the latest animap release when Silo configures it and every 24 hours after. The check only reads the latest release's tag, and the file, about 11 MB, is downloaded only when the tag is new;
+- checks the download against its `animap.json.sha256` and reads it, refusing a file of another format version, one that breaks the format's rules, or one with fewer than 5,000 anime;
+- keeps the last good copy in the VFS output root as `.shokoanime-animap.json`, with its release, checksum and sync status in `.shokoanime-animap-state.json`, and uses it after a restart. A failed check or download keeps the copy in use and is tried again after an hour.
+
+The reconcile task's output reports it under `animap`: the release tag, when animap built it and how many days ago, when it was downloaded and last checked, and the last error. The state file holds the same, and the plugin logs each release it starts using and each failure.
+
+When animap is off, has no copy yet, or cannot place an episode, the provider looks episodes up as before.
 
 ## Theme songs
 
@@ -182,5 +197,12 @@ The binary is `plugin`.
 
 - [Shoko](https://github.com/ShokoAnime/ShokoServer) for media organization, metadata and artwork.
 - [Silo plugin SDK](https://github.com/Silo-Server/silo-plugin-sdk) for Silo integration.
+- [animap](https://github.com/cplieger/animap) for the AniDB to TheTVDB and TMDB episode mapping the marker provider uses.
+
+## Third-party data
+
+The marker provider uses data from [animap](https://github.com/cplieger/animap). `animap.json` is made available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/), and its contents under the [Database Contents License (DbCL) 1.0](https://opendatacommons.org/licenses/dbcl/1-0/). The plugin downloads it from animap's releases and keeps an unmodified copy; it does not redistribute it. animap's notice:
+
+> animap is made available under the Open Database License (ODbL) 1.0; its contents under the Database Contents License (DbCL) 1.0. It contains information from AniDB (https://anidb.net): which episodes exist, with their kind, number and AniDB episode id, the anime types and MyAnimeList links, licensed under CC BY-NC-SA 4.0; the initial AniList links from anime-offline-database (https://github.com/cedya77/anime-offline-database), made available under the ODbL 1.0 and DbCL 1.0; the initial mappings from Anime-Lists (https://github.com/Anime-Lists/anime-lists); and AniList ids (https://anilist.co). This product uses the TMDB API but is not endorsed or certified by TMDB. TVDB series and episode ids are from TheTVDB (https://thetvdb.com).
 
 [MIT license](LICENSE).

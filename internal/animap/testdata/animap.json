@@ -1,0 +1,20 @@
+{"version":2,"generated_at":"2026-12-07T09:10:22Z","sources":{"mapping":{"revision":"test"},"anidb":{"titles_dump":"2026-12-07"}},"attribution":{"license":"ODbL-1.0","license_url":"https://opendatacommons.org/licenses/odbl/1-0/","contents_license":"DbCL-1.0","contents_license_url":"https://opendatacommons.org/licenses/dbcl/1-0/","notice":"Test notice."},
+"anime":[
+{"anidb_id":100,"type":"TV","tvdb_id":5000,"last":{"regular":4,"special":2,"credit":1},"episodes":[
+ {"kind":"regular","start":1,"end":2,"tvdb":[{"season":1,"episode":1}]},
+ {"kind":"regular","start":3,"end":3,"tvdb":[{"season":1,"episode":3},{"season":1,"episode":4}]},
+ {"kind":"regular","start":4,"end":4,"tvdb":[{"season":1,"episode":5,"default":true}]},
+ {"kind":"special","start":1,"end":1,"tvdb":[{"season":0,"episode":3}]},
+ {"kind":"special","start":2,"end":2,"tvdb":[{"series":6000,"season":0,"episode":7}]},
+ {"kind":"credit","start":1,"end":1,"tvdb":[]}]},
+{"anidb_id":101,"type":"OVA","tvdb_id":5000,"last":{"regular":3},"episodes":[
+ {"kind":"regular","start":1,"end":1,"tvdb":[{"season":2,"episode":1}]},
+ {"kind":"regular","start":2,"end":2,"tvdb":[{"season":2,"episode":1}]}]},
+{"anidb_id":102,"type":"MOVIE","last":{"regular":1},"episodes":[
+ {"kind":"regular","start":1,"end":1,"tmdb_movies":[777]}]},
+{"anidb_id":103,"type":"MOVIE","tvdb_id":5000,"last":{"regular":2},"episodes":[
+ {"kind":"regular","start":1,"end":2,"tvdb":[],"tmdb_movies":[888]}]},
+{"anidb_id":104,"type":"TV","tvdb_id":5001,"last":{"regular":2},"episodes_listed":true,"episodes":[
+ {"kind":"regular","start":1,"end":2,"anidb_episode_ids":[11,12]}],"future_member":{"x":1}}
+],
+"entries":[{"anilist_id":1,"type":"TV","ids":{"anidb":[100]},"parts":[{"anidb_id":100,"kind":"regular"}]}]}

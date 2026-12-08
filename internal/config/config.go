@@ -44,6 +44,10 @@ type Connection struct {
 	// ShortSeasonTitles names a show's seasons without the part of their
 	// title that repeats the show's.
 	ShortSeasonTitles bool
+	// Animap looks a Shoko episode's markers up by where animap places its
+	// AniDB episode, keeping a daily copy of animap's mapping. It is on
+	// unless turned off.
+	Animap bool
 }
 
 // Decode reads the plugin's global config entry. Unknown entries are ignored
@@ -112,6 +116,7 @@ func decodeRaw(raw map[string]any) (Connection, error) {
 		SiloAPIKey:        stringValue(raw, "silo_api_key"),
 		IntroDBAPIKey:     stringValue(raw, "introdb_api_key"),
 		ShortSeasonTitles: boolValue(raw, "short_season_titles", false),
+		Animap:            boolValue(raw, "animap", true),
 	}
 	if cfg.ImageMode == "" {
 		cfg.ImageMode = ImageDirect

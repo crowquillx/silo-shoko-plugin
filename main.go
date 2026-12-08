@@ -26,6 +26,7 @@ import (
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	publicmanifest "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/manifest"
 	sdkruntime "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtime"
+	"github.com/crowquillx/silo-shoko-plugin/internal/animap"
 	"github.com/crowquillx/silo-shoko-plugin/internal/config"
 	"github.com/crowquillx/silo-shoko-plugin/internal/identity"
 	"github.com/crowquillx/silo-shoko-plugin/internal/imagestore"
@@ -85,6 +86,10 @@ type runtimeServer struct {
 	introMu      sync.Mutex
 	intro        *introdb.Client
 	introBaseURL string
+
+	// animap keeps animap's AniDB to TheTVDB and TMDB mapping up to date for
+	// marker lookups. It is nil in tests that do not use it.
+	animap *animap.Syncer
 }
 
 // showPosterTTL bounds how long a show poster chosen with the Season Posters
@@ -174,6 +179,11 @@ func (s *runtimeServer) Configure(_ context.Context, req *pluginv1.ConfigureRequ
 	// A crawl can no longer start for the old settings, so this stops the
 	// last one that could.
 	s.cancelBackgroundCrawl()
+	if err == nil {
+		s.animap.Configure(next.cfg.Animap, vfs.AnimapPath(next.cfg.VFSRoot), vfs.AnimapStatePath(next.cfg.VFSRoot))
+	} else {
+		s.animap.Configure(false, "", "")
+	}
 	s.liveMu.Lock()
 	if s.stopLive != nil {
 		s.stopLive()
@@ -1074,6 +1084,9 @@ func (s *scheduledTaskServer) Run(ctx context.Context, req *pluginv1.RunSchedule
 	if live, err := structpb.NewValue(s.runtime.liveReport()); err == nil {
 		output.Fields["live"] = live
 	}
+	if report, err := structpb.NewValue(s.runtime.animapReport()); err == nil {
+		output.Fields["animap"] = report
+	}
 	if user := s.runtime.shokoUserReport(ctx); user != nil {
 		if value, err := structpb.NewValue(user); err == nil {
 			output.Fields["shoko_user"] = value
@@ -1363,7 +1376,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "shokoanime: %v\n", err)
 		os.Exit(1)
 	}
-	rt := &runtimeServer{manifest: manifest}
+	syncer := animap.NewSyncer()
+	syncer.Logf = logf
+	rt := &runtimeServer{manifest: manifest, animap: syncer}
 	metadata := &metadataServer{runtime: rt}
 	sdkruntime.Serve(sdkruntime.ServeConfig{
 		Servers: sdkruntime.CapabilityServers{
