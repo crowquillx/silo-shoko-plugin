@@ -34,6 +34,10 @@ type fakeBackends struct {
 	shokoUp int               // HTTP status for Shoko writes; 0 means 200
 	marked  []string
 	siloHit int
+	// primary is the account's primary profile. Item reads as it answer from
+	// primaryItems.
+	primary      string
+	primaryItems map[string]string
 	// watched holds the watched-episode list pages by page number.
 	watched      map[string]string
 	watchedQuery []string
@@ -66,15 +70,19 @@ func (b *fakeBackends) serve(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, `{"type":"https://siloserver.org/docs/api/v2/problems/not_found","status":404,"detail":"Profile not found"}`)
 				return
 			}
-			fmt.Fprintf(w, `{"items":[{"id":"other","name":"Guest"},{"id":%q,"name":"Tan"}]}`, testProfileID)
+			fmt.Fprintf(w, `{"items":[{"id":"other","name":"Guest","is_primary":%t},{"id":%q,"name":"Tan","is_primary":%t}]}`, b.primary == "other", testProfileID, b.primary == testProfileID)
 			return
 		}
-		if r.Header.Get("X-Profile-Id") != testProfileID {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
+		items := b.items
+		if profile := r.Header.Get("X-Profile-Id"); profile != testProfileID {
+			if profile == "" || profile != b.primary {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			items = b.primaryItems
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/api/v2/catalog/items/")
-		body, ok := b.items[id]
+		body, ok := items[id]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"type":"https://siloserver.org/docs/api/v2/problems/not_found","title":"Not found","status":404,"detail":"item not found"}`)
@@ -340,6 +348,50 @@ func TestApplyEventsSkipsItemsOutsideTheShokoVFS(t *testing.T) {
 	}
 	if got := backends.markedEpisodes(); len(got) != 0 {
 		t.Fatalf("marked = %v, want none", got)
+	}
+}
+
+// Silo shows file names only to an administrator's primary profile, so for any
+// other profile the plugin reads them as the account's primary one. The played
+// state still comes from the connected profile.
+func TestApplyEventsFindsTheEpisodeWhenSiloHidesFileNames(t *testing.T) {
+	hidden := func(played bool) string {
+		return fmt.Sprintf(`{"content_id":"ep","user_state":{"played":%t},"versions":[{"file_id":"1","resolution":"1080p"}]}`, played)
+	}
+	zeroStop := stopEvent("ep", false, 0, 1420)
+	for name, test := range map[string]struct {
+		event    *pluginv1.WatchSyncEvent
+		played   bool
+		admin    bool
+		want     pluginv1.WatchSyncApplyStatus
+		wantMark bool
+	}{
+		"finished play":                    {stopEvent("ep", true, 1400, 1420), true, true, pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_APPLIED, true},
+		"exported play":                    {exportEvent("ep", "ep"), true, true, pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_APPLIED, true},
+		"stop at zero the profile played":  {zeroStop, true, true, pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_APPLIED, true},
+		"stop at zero only others played":  {zeroStop, false, true, pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_NO_CHANGE, false},
+		"finished play, not administrator": {stopEvent("ep", true, 1400, 1420), true, false, pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_RETRY, false},
+		"exported play, not administrator": {exportEvent("ep", "ep"), true, false, pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_RETRY, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backends, server := newFakeBackends(t)
+			backends.primary = "other"
+			backends.items["ep"] = hidden(test.played)
+			backends.primaryItems = map[string]string{"ep": hidden(true)}
+			if test.admin {
+				backends.primaryItems["ep"] = itemJSON("ep", true, testVFSFile)
+			}
+			result := applyOne(t, configuredWatchSync(t, server.URL), server.URL, test.event)
+			if result.GetStatus() != test.want {
+				t.Fatalf("status = %v, fault = %v, want %v", result.GetStatus(), result.GetFault(), test.want)
+			}
+			if !test.admin && (result.GetFault().GetCode() != pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_PERMISSION_DENIED || !strings.Contains(result.GetFault().GetSafeMessage(), "administrator")) {
+				t.Fatalf("fault = %v", result.GetFault())
+			}
+			if marked := backends.markedEpisodes(); (len(marked) == 1) != test.wantMark {
+				t.Fatalf("marked = %v, want marked = %t", marked, test.wantMark)
+			}
+		})
 	}
 }
 

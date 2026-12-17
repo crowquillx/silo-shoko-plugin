@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	sdkruntime "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtime"
 	"github.com/crowquillx/silo-shoko-plugin/internal/live"
 	"github.com/crowquillx/silo-shoko-plugin/internal/reconcile"
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
@@ -43,6 +44,9 @@ const (
 	// libraryCacheTTL is how long the list of Silo libraries that scan the
 	// VFS is trusted.
 	libraryCacheTTL = 10 * time.Minute
+	// keepAliveInterval is how often a plugin that follows Shoko calls the
+	// host. Silo stops a plugin after 30 minutes without a call either way.
+	keepAliveInterval = 10 * time.Minute
 )
 
 // liveStartDelay is how long a new plugin process waits before following
@@ -136,11 +140,47 @@ func (s *runtimeServer) startLiveUpdates(state configuredState) (*liveUpdates, c
 			go updates.queue.Run(ctx)
 			go updates.watchShowPosters(ctx)
 		}
+		go keepAlive(ctx, keepAliveInterval, callHost)
 		go updates.sweepRegularly(ctx)
 		go updates.writeStatusFiles(ctx)
 		watcher.Run(ctx)
 	}()
 	return updates, cancel
+}
+
+// keepAlive calls the host every interval until ctx ends. Listening to Shoko
+// does not count as use to Silo (Silo-Server/silo-server#3960), which would
+// otherwise stop the plugin, and with it live updates, whenever nothing calls
+// it, such as while the Autoscan source is off. Silo does not honour a
+// stay_running manifest setting yet.
+func keepAlive(ctx context.Context, interval time.Duration, call func(context.Context) error) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	failed := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		err := call(ctx)
+		if err != nil && !failed && ctx.Err() == nil {
+			logf("shokoanime: could not tell Silo that live updates are running: %v", err)
+		}
+		failed = err != nil
+	}
+}
+
+// callHost makes a cheap call back into Silo.
+func callHost(ctx context.Context) error {
+	host := sdkruntime.Host()
+	if host == nil {
+		return errors.New("host broker not available")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := host.GetHostInfo(ctx)
+	return err
 }
 
 // Connected catches up on changes made while the plugin was not listening,

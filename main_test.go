@@ -890,3 +890,30 @@ func TestTaskOutputCountsDiagnosticsByMessage(t *testing.T) {
 		t.Fatalf("diagnostic_summary = %v", summary)
 	}
 }
+
+// Without a default schedule Silo runs the reconcile task only once at start.
+func TestManifestSchedulesReconcileDaily(t *testing.T) {
+	manifest, err := loadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, capability := range manifest.GetCapabilities() {
+		if capability.GetType() != "scheduled_task.v1" {
+			continue
+		}
+		trigger := capability.GetScheduledTask().GetDefaultTrigger()
+		if trigger.GetType() != "daily" || trigger.GetTimeOfDay() != "03:47" {
+			t.Fatalf("default trigger = %v", trigger)
+		}
+		return
+	}
+	t.Fatal("no scheduled task")
+}
+
+// Calls back into Silo, which keep the plugin running while it follows Shoko,
+// need the host connection Silo offers at start.
+func TestRuntimeAcceptsTheHostConnection(t *testing.T) {
+	if _, err := (&runtimeServer{}).BindHostBroker(context.Background(), &pluginv1.BindHostBrokerRequest{}); err != nil {
+		t.Fatal(err)
+	}
+}

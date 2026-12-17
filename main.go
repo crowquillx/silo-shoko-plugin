@@ -26,6 +26,7 @@ import (
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	publicmanifest "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/manifest"
 	sdkruntime "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtime"
+	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtimedefault"
 	"github.com/crowquillx/silo-shoko-plugin/internal/animap"
 	"github.com/crowquillx/silo-shoko-plugin/internal/config"
 	"github.com/crowquillx/silo-shoko-plugin/internal/identity"
@@ -45,7 +46,8 @@ var version string
 var manifestJSON []byte
 
 type runtimeServer struct {
-	pluginv1.UnimplementedRuntimeServer
+	// Server accepts the connection callHost uses to call back into Silo.
+	runtimedefault.Server
 
 	mu         sync.RWMutex
 	manifest   *pluginv1.PluginManifest
@@ -912,8 +914,9 @@ func (s *metadataServer) ResolveImageURLs(ctx context.Context, req *pluginv1.Res
 const imageCopyConcurrency = 4
 
 // imageURL resolves one image path for the configured image mode. When the S3
-// copy fails, Shoko's own URL is returned, so clients that can reach Shoko
-// still show the image.
+// copy fails, the URL is empty: Silo does not cache an empty answer and asks
+// again, while it would reuse Shoko's own URL, which the S3 mode is for not
+// having to make public, for minutes after the bucket is back.
 func (s *runtimeServer) imageURL(ctx context.Context, cfg config.Connection, barePath string) string {
 	imageID, ok := shokoImageID(barePath)
 	if !ok {
@@ -929,6 +932,7 @@ func (s *runtimeServer) imageURL(ctx context.Context, cfg config.Connection, bar
 				return link
 			}
 			fmt.Fprintf(os.Stderr, "shokoanime: could not copy image %s to S3: %v\n", imageID, err)
+			return ""
 		}
 	}
 	return strings.TrimRight(cfg.ImageURLBase(), "/") + shokoImageEndpointPrefix + imageID

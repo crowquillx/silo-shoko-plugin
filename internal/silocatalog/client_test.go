@@ -146,3 +146,77 @@ func TestConfigValidate(t *testing.T) {
 		}
 	}
 }
+
+// filesServer serves one item whose file names only the profiles in visible
+// may see, for an account whose primary profile is primary.
+func filesServer(t *testing.T, primary string, visible map[string]bool, requests *[]string) *Client {
+	t.Helper()
+	return testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		profile := r.Header.Get("X-Profile-Id")
+		*requests = append(*requests, r.URL.Path+" "+profile)
+		if r.URL.Path == "/api/v2/profiles" {
+			fmt.Fprintf(w, `{"items":[{"id":"p1","name":"Kid"},{"id":%q,"name":"Admin","is_primary":true}]}`, primary)
+			return
+		}
+		if profile == "locked" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if visible[profile] {
+			fmt.Fprint(w, `{"content_id":"a","versions":[{"file_name":"x.mkv","file_path":"/vfs/x.mkv"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"content_id":"a","user_state":{"played":true},"versions":[{"resolution":"1080p"}]}`)
+	})
+}
+
+func TestFilesReadsHiddenNamesAsThePrimaryProfile(t *testing.T) {
+	var requests []string
+	client := filesServer(t, "admin", map[string]bool{"admin": true}, &requests)
+	for range 2 {
+		item, found, err := client.Item(context.Background(), "a")
+		if err != nil || !found || !item.Played || !item.FilesHidden {
+			t.Fatalf("item = %+v, found = %t, err = %v", item, found, err)
+		}
+		files, err := client.Files(context.Background(), item)
+		if err != nil || !reflect.DeepEqual(files, []string{"/vfs/x.mkv"}) {
+			t.Fatalf("files = %v, err = %v", files, err)
+		}
+	}
+	// The profiles are listed once, and without acting as any of them.
+	want := []string{
+		"/api/v2/catalog/items/a p1", "/api/v2/profiles ", "/api/v2/catalog/items/a admin",
+		"/api/v2/catalog/items/a p1", "/api/v2/catalog/items/a admin",
+	}
+	if !reflect.DeepEqual(requests, want) {
+		t.Fatalf("requests = %q, want %q", requests, want)
+	}
+}
+
+func TestFilesFailsWhenThePrimaryProfileCannotSeeThem(t *testing.T) {
+	// The account is no administrator, the profile is its primary one, or the
+	// primary profile may not be used.
+	for _, primary := range []string{"admin", "p1", "locked"} {
+		var requests []string
+		client := filesServer(t, primary, nil, &requests)
+		item, _, err := client.Item(context.Background(), "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Files(context.Background(), item)
+		var siloErr *Error
+		if !errors.As(err, &siloErr) || siloErr.Kind != PermissionDenied || !strings.Contains(siloErr.Error(), "administrator") {
+			t.Errorf("primary %s: err = %v", primary, err)
+		}
+	}
+}
+
+func TestFilesOfVisibleOrFilelessItemsNeedNoOtherProfile(t *testing.T) {
+	client := testClient(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected request") })
+	if files, err := client.Files(context.Background(), Item{Files: []string{"a"}}); err != nil || len(files) != 1 {
+		t.Fatalf("files = %v, err = %v", files, err)
+	}
+	if files, err := client.Files(context.Background(), Item{}); err != nil || len(files) != 0 {
+		t.Fatalf("files = %v, err = %v", files, err)
+	}
+}

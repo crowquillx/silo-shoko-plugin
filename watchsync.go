@@ -37,7 +37,7 @@ const (
 // its own Shoko API key, so both act for that profile's Shoko user. Silo's
 // watch events name only the Silo item, so the plugin asks Silo, as that
 // profile, for the item's files and reads the Shoko episode from the VFS file
-// name.
+// name. Silo hides file names from most profiles; see silocatalog's Files.
 type watchSyncServer struct {
 	pluginv1.UnimplementedWatchSyncProviderServer
 
@@ -308,7 +308,11 @@ func applyFinishedPlay(
 	if !found || (!event.GetCompleted() && !item.Played) {
 		return result
 	}
-	episodes := shokoEpisodeIDs(item.Files)
+	files, err := silo.Files(ctx, item)
+	if err != nil {
+		return faultResult(result, siloFault(err))
+	}
+	episodes := shokoEpisodeIDs(files)
 	if len(episodes) == 0 {
 		// Not a Shoko VFS item, such as a play from another library.
 		return result
@@ -338,7 +342,11 @@ func applyExportedPlay(
 			SafeMessage: "the item is no longer in Silo",
 		})
 	}
-	episodes := shokoEpisodeIDs(item.Files)
+	files, err := silo.Files(ctx, item)
+	if err != nil {
+		return faultResult(result, siloFault(err))
+	}
+	episodes := shokoEpisodeIDs(files)
 	if len(episodes) == 0 {
 		// Reported as not found rather than sent, so the sync's count of
 		// sent plays covers only the plays Shoko knows.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -475,5 +476,37 @@ func TestInBuiltOrderKeepsTheSeasonsTheVFSHas(t *testing.T) {
 	want := []shoko.Series{series(7, "seven now"), series(8, "eight then")}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("inBuiltOrder = %#v, want %#v", got, want)
+	}
+}
+
+// Silo stops a plugin nothing calls, so a plugin that follows Shoko calls Silo
+// until live updates stop, whether or not a call fails.
+func TestKeepAliveCallsTheHostUntilStopped(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		keepAlive(ctx, time.Millisecond, func(context.Context) error {
+			select {
+			case calls <- struct{}{}:
+			case <-ctx.Done():
+			}
+			return errors.New("host is away")
+		})
+	}()
+	for range 3 {
+		select {
+		case <-calls:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no call to the host")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("keepAlive did not stop")
 	}
 }

@@ -596,9 +596,9 @@ func waitForBackgroundCrawl(t *testing.T, runtime *runtimeServer) {
 	}
 }
 
-// In the S3 image mode, an image that cannot be copied falls back to Shoko's own
-// URL, so clients that can reach Shoko still show it.
-func TestS3ImageModeFallsBackToShokoWhenTheCopyFails(t *testing.T) {
+// In the S3 image mode, an image that cannot be copied has no URL. Silo would
+// cache Shoko's own URL, but asks again after an empty one.
+func TestS3ImageModeHasNoURLWhenTheCopyFails(t *testing.T) {
 	brokenS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -634,8 +634,8 @@ func TestS3ImageModeFallsBackToShokoWhenTheCopyFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := response.GetUrls()["image/"+uuid], "http://shoko.invalid:8111/api/v3/Image/"+uuid; got != want {
-		t.Fatalf("url = %q, want %q", got, want)
+	if got := response.GetUrls()["image/"+uuid]; got != "" {
+		t.Fatalf("url = %q, want none", got)
 	}
 	if got := response.GetUrls()["image/bogus"]; got != "" {
 		t.Fatalf("invalid path resolved to %q", got)

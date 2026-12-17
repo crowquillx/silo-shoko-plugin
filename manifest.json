@@ -21,7 +21,7 @@
     "display_name": "ShokoAnime VFS",
     "summary": "Builds a Shoko-backed virtual filesystem for Silo libraries.",
     "description_markdown": "Works with Shoko Server 5.x and 6.x, stable or daily. Reads Shoko Server API v3, reconciles deterministic plugin-owned leaf symlinks, and publishes successful VFS changes for targeted Silo scans. It listens to Shoko's events, so new, moved and deleted files reach the VFS within seconds, and can ask Silo to refresh a show when its metadata or artwork changes in Shoko. It also provides a TheIntroDB marker provider that looks Shoko episodes up where animap places their AniDB episode on TheTVDB, or else by their linked TMDB episode, so online intro and credits markers match the episode instead of its place in the Shoko group. animap's mapping (ODbL 1.0) is downloaded from GitHub once a day. It deliberately does not expose remote streams. It changes Shoko data only for profiles that connect the Shoko watch provider, which marks an episode watched in Shoko when the profile finishes playing it, and can export the profile's Silo watch history to Shoko. That provider can also import Shoko's watched episodes into Silo, which is off until a profile turns it on.",
-    "setup_markdown": "Configure a Shoko Server URL, API key, a Silo-visible output root, and managed-folder path mappings, then use the connection test: it checks the URL, the API key, and every mapped folder. The plugin and Silo must share the same filesystem namespace. Run the Reconcile Shoko VFS task to build the library: a crawl that outlasts the task keeps running in the background, and the task output reports its progress. Enable the Shoko VFS autoscan source and set Silo's default autoscan poll interval to 30 to 60 seconds, which also bounds this source, so Silo scans changed paths soon after Shoko changes; the reconcile task then only needs to run every few hours or daily as a repair. To have Silo refresh shows whose metadata or artwork changes in Shoko, set the Silo server URL and a Silo administrator's API key for refreshes. To mark finished episodes watched in Shoko, each profile connects the Shoko watch provider with its own Shoko API key (Shoko Web UI: Settings > API Keys) and a Silo API key for the same profile.",
+    "setup_markdown": "Configure a Shoko Server URL, API key, a Silo-visible output root, and managed-folder path mappings, then use the connection test: it checks the URL, the API key, and every mapped folder. The plugin and Silo must share the same filesystem namespace. Run the Reconcile Shoko VFS task to build the library: a crawl that outlasts the task keeps running in the background, and the task output reports its progress. Enable the Shoko VFS autoscan source and set Silo's default autoscan poll interval to 30 to 60 seconds, which also bounds this source, so Silo scans changed paths soon after Shoko changes; the reconcile task then only repairs what they missed, and runs every day at 03:47 unless you change its schedule. To have Silo refresh shows whose metadata or artwork changes in Shoko, set the Silo server URL and a Silo administrator's API key for refreshes. To mark finished episodes watched in Shoko, each profile connects the Shoko watch provider with its own Shoko API key (Shoko Web UI: Settings > API Keys) and a Silo API key for the same profile.",
     "homepage_url": "https://github.com/crowquillx/silo-shoko-plugin",
     "source_url": "https://github.com/crowquillx/silo-shoko-plugin",
     "support_url": "https://github.com/crowquillx/silo-shoko-plugin/issues",
@@ -68,7 +68,13 @@
       "type": "scheduled_task.v1",
       "id": "reconcile",
       "display_name": "Reconcile Shoko VFS",
-      "description": "Plans and reconciles plugin-owned Shoko VFS links."
+      "description": "Plans and reconciles plugin-owned Shoko VFS links. Runs every day at 03:47 in the Silo server's time zone unless you change its schedule.",
+      "scheduled_task": {
+        "default_trigger": {
+          "type": "daily",
+          "time_of_day": "03:47"
+        }
+      }
     },
     {
       "type": "scan_source.v1",
@@ -147,7 +153,7 @@
               {
                 "key": "api_key",
                 "label": "Silo API key",
-                "description": "An API key for the Silo account that owns this profile. Stored with this connection.",
+                "description": "An API key for the Silo account that owns this profile. To mark your Silo plays in Shoko it must be an administrator's account, since Silo hides file names from others. Stored with this connection.",
                 "control": "ADMIN_FORM_CONTROL_PASSWORD",
                 "secret": true,
                 "required": true

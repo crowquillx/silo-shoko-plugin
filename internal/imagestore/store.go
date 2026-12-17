@@ -80,7 +80,7 @@ func New(cfg Config, source Source) (*Store, error) {
 		Region:       region,
 		BucketLookup: minio.BucketLookupPath,
 		// Silo waits on image resolution, so a failing bucket must not hold it
-		// up with long retries; the caller falls back to Shoko's own URL.
+		// up with long retries; Silo asks again later.
 		MaxRetries: 1,
 	}
 	if cfg.HTTPClient != nil {

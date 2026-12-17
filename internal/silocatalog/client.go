@@ -8,11 +8,13 @@ package silocatalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -73,6 +75,11 @@ func (c Config) Validate() error {
 type Client struct {
 	config Config
 	http   *http.Client
+
+	// primary is the account's primary profile, once primaryRead is set.
+	primaryMu   sync.Mutex
+	primary     string
+	primaryRead bool
 }
 
 // NewClient returns a client for config. A nil httpClient uses a default with
@@ -93,8 +100,9 @@ func NewClient(config Config, httpClient *http.Client) *Client {
 
 // Profile is one profile of the Silo account an API key belongs to.
 type Profile struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	IsPrimary bool   `json:"is_primary"`
 }
 
 // ResolveProfile finds the profile the config names, by ID or, ignoring
@@ -107,7 +115,7 @@ func (c *Client) ResolveProfile(ctx context.Context) (string, error) {
 	}
 	// Listing without X-Profile-Id returns every profile of the account,
 	// whatever the config names.
-	profiles, err := c.profiles(ctx, false)
+	profiles, err := c.profiles(ctx, "")
 	if err != nil {
 		return "", err
 	}
@@ -117,25 +125,27 @@ func (c *Client) ResolveProfile(ctx context.Context) (string, error) {
 	}
 	c.config.ProfileID = id
 	// Acting as the profile can still fail, such as for a PIN-locked one.
-	if _, err := c.profiles(ctx, true); err != nil {
+	if _, err := c.profiles(ctx, id); err != nil {
 		return "", err
 	}
 	return id, nil
 }
 
-func (c *Client) profiles(ctx context.Context, asProfile bool) ([]Profile, error) {
+// profiles lists the account's profiles, acting as profileID unless it is
+// empty.
+func (c *Client) profiles(ctx context.Context, profileID string) ([]Profile, error) {
 	var response struct {
 		Items []Profile `json:"items"`
 		problem
 	}
-	status, err := c.request(ctx, "/api/v2/profiles", asProfile, &response)
+	status, err := c.request(ctx, "/api/v2/profiles", profileID, &response)
 	if err != nil {
 		return nil, err
 	}
 	if status == http.StatusNotFound {
 		// Silo answers an unknown X-Profile-Id with its own not_found
 		// problem; any other 404 means the URL does not lead to Silo's API.
-		if asProfile && response.isNotFound() && strings.Contains(strings.ToLower(response.Detail), "profile") {
+		if profileID != "" && response.isNotFound() && strings.Contains(strings.ToLower(response.Detail), "profile") {
 			return nil, &Error{InvalidConfig, "the Silo profile was not found for this API key's account; check the profile"}
 		}
 		return nil, &Error{Permanent, "Silo's profile list was not found; check the Silo server URL"}
@@ -213,11 +223,73 @@ type Item struct {
 	// Files lists each file version's path, or its base name when Silo
 	// leaves the path out.
 	Files []string
+	// FilesHidden reports that the item has files but Silo shows the profile
+	// neither their paths nor their names. Client.Files can still read them.
+	FilesHidden bool
 }
+
+var errFilesHidden = &Error{PermissionDenied, "Silo hides file names from this Silo API key's account, so the Shoko episode cannot be found; reconnect with an API key of a Silo administrator's account"}
 
 // Item returns the profile's view of a catalog item. found is false when Silo
 // has no such item for the profile.
 func (c *Client) Item(ctx context.Context, mediaItemID string) (item Item, found bool, err error) {
+	return c.itemAs(ctx, c.config.ProfileID, mediaItemID)
+}
+
+// Files returns the files of an item that Item found. Since
+// Silo-Server/silo-server#3999 Silo shows file names only to an administrator
+// acting as their primary profile, or to an account that curates metadata.
+// When it hid them from the profile, Files reads them again as the account's
+// primary profile, and fails when that is not allowed to see them either:
+// without names, a Shoko VFS item cannot be told from any other.
+func (c *Client) Files(ctx context.Context, item Item) ([]string, error) {
+	if !item.FilesHidden {
+		return item.Files, nil
+	}
+	primary, err := c.primaryProfile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if primary == "" || primary == c.config.ProfileID {
+		return nil, errFilesHidden
+	}
+	seen, found, err := c.itemAs(ctx, primary, item.ContentID)
+	var siloErr *Error
+	if errors.As(err, &siloErr) && siloErr.Kind == PermissionDenied {
+		return nil, errFilesHidden
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !found || seen.FilesHidden {
+		return nil, errFilesHidden
+	}
+	return seen.Files, nil
+}
+
+// primaryProfile returns the ID of the account's primary profile, or "" when
+// Silo marks none. It is looked up once.
+func (c *Client) primaryProfile(ctx context.Context) (string, error) {
+	c.primaryMu.Lock()
+	defer c.primaryMu.Unlock()
+	if c.primaryRead {
+		return c.primary, nil
+	}
+	profiles, err := c.profiles(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	for _, profile := range profiles {
+		if profile.IsPrimary {
+			c.primary = profile.ID
+			break
+		}
+	}
+	c.primaryRead = true
+	return c.primary, nil
+}
+
+func (c *Client) itemAs(ctx context.Context, profileID, mediaItemID string) (item Item, found bool, err error) {
 	if err := c.config.Validate(); err != nil {
 		return Item{}, false, err
 	}
@@ -235,7 +307,7 @@ func (c *Client) Item(ctx context.Context, mediaItemID string) (item Item, found
 			FilePath string `json:"file_path"`
 		} `json:"versions"`
 	}
-	status, err := c.get(ctx, "/api/v2/catalog/items/"+url.PathEscape(mediaItemID), &detail)
+	status, err := c.request(ctx, "/api/v2/catalog/items/"+url.PathEscape(mediaItemID), profileID, &detail)
 	if err != nil {
 		return Item{}, false, err
 	}
@@ -255,6 +327,7 @@ func (c *Client) Item(ctx context.Context, mediaItemID string) (item Item, found
 			item.Files = append(item.Files, file)
 		}
 	}
+	item.FilesHidden = len(detail.Versions) > 0 && len(item.Files) == 0
 	return item, true, nil
 }
 
@@ -269,12 +342,8 @@ func (p problem) isNotFound() bool {
 	return p.Type == "not_found" || strings.HasSuffix(p.Type, "/not_found")
 }
 
-func (c *Client) get(ctx context.Context, apiPath string, target any) (int, error) {
-	return c.request(ctx, apiPath, true, target)
-}
-
-// request sends a GET, acting as the profile when asProfile is set.
-func (c *Client) request(ctx context.Context, apiPath string, asProfile bool, target any) (int, error) {
+// request sends a GET, acting as profileID unless it is empty.
+func (c *Client) request(ctx context.Context, apiPath, profileID string, target any) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.config.BaseURL+apiPath, nil)
@@ -282,8 +351,8 @@ func (c *Client) request(ctx context.Context, apiPath string, asProfile bool, ta
 		return 0, &Error{InvalidConfig, "the Silo server URL is invalid"}
 	}
 	request.Header.Set("Authorization", "Bearer "+c.config.APIKey)
-	if asProfile {
-		request.Header.Set("X-Profile-Id", c.config.ProfileID)
+	if profileID != "" {
+		request.Header.Set("X-Profile-Id", profileID)
 	}
 	request.Header.Set("Accept", "application/json")
 	response, err := c.http.Do(request)
