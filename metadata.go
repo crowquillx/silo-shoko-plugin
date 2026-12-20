@@ -288,6 +288,8 @@ func titleAliases(series shoko.Series) []*pluginv1.TitleAlias {
 			kind = "localized"
 		case "kanjireading":
 			continue // a reading aid, not a title
+		case "sort":
+			continue // used only to sort the entry, never shown as its name
 		default:
 			kind = "alternate"
 		}

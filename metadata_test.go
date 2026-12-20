@@ -93,6 +93,7 @@ func TestTitleAliasesFromAniDB(t *testing.T) {
 		{Name: "進撃の巨人", Language: "ja", Type: "Official"},
 		{Name: "AoT", Language: "en", Type: "Short"},
 		{Name: "しんげきのきょじん", Language: "ja", Type: "KanjiReading"},
+		{Name: "Shingeki no Kyojin, The", Language: "x-jat", Type: "Sort"},
 		{Name: "Attack on Titan", Language: "en", Type: "Official"},
 		{Name: " ", Language: "en", Type: "Synonym"},
 	}}}
