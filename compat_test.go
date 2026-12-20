@@ -292,6 +292,19 @@ func TestScansOfOtherLibrariesDoNotContactShoko(t *testing.T) {
 }
 
 func TestReconcileTaskFinishesInBackgroundWithoutAutoscan(t *testing.T) {
+	// Silo stops a plugin after 30 minutes without a call, so the crawl keeps
+	// the host alive until it ends, even with live updates off.
+	var kept atomic.Int32
+	keptDone := make(chan struct{}, 1)
+	restore := keepHostAlive
+	keepHostAlive = func(ctx context.Context) {
+		kept.Add(1)
+		<-ctx.Done()
+		kept.Add(-1)
+		keptDone <- struct{}{}
+	}
+	defer func() { keepHostAlive = restore }()
+
 	generation := shokoGenerations[1]
 	release := make(chan struct{})
 	handler := generation.handler(t)
@@ -326,6 +339,9 @@ func TestReconcileTaskFinishesInBackgroundWithoutAutoscan(t *testing.T) {
 	if !runtime.backgroundCrawlRunning() {
 		t.Fatal("no background crawl was started")
 	}
+	if kept.Load() != 1 {
+		t.Fatalf("host kept alive by %d crawls, want 1", kept.Load())
+	}
 
 	// A second run while the crawl continues reports it rather than racing it.
 	output, err = task.Run(ctx, &pluginv1.RunScheduledTaskRequest{TaskKey: "reconcile"})
@@ -350,6 +366,14 @@ func TestReconcileTaskFinishesInBackgroundWithoutAutoscan(t *testing.T) {
 	}
 	if err := runtime.takeBackgroundCrawlError(); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-keptDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the finished crawl still keeps the host alive")
+	}
+	if kept.Load() != 0 {
+		t.Fatalf("host kept alive by %d crawls after the crawl ended", kept.Load())
 	}
 }
 

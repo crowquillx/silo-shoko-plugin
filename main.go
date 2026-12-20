@@ -279,6 +279,9 @@ func (s *runtimeServer) startBackgroundCrawl(engine *reconcile.Engine) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.crawlCancel = cancel
 	s.crawlErr = nil
+	// Live updates call the host too, but they may be off, and a crawl can
+	// outlast the 30 minutes Silo waits before stopping an idle plugin.
+	go keepHostAlive(ctx)
 	go func() {
 		err := runCrawlToCompletion(ctx, engine)
 		s.crawlMu.Lock()

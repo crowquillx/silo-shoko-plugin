@@ -44,10 +44,17 @@ const (
 	// libraryCacheTTL is how long the list of Silo libraries that scan the
 	// VFS is trusted.
 	libraryCacheTTL = 10 * time.Minute
-	// keepAliveInterval is how often a plugin that follows Shoko calls the
-	// host. Silo stops a plugin after 30 minutes without a call either way.
+	// keepAliveInterval is how often a plugin that follows Shoko or finishes
+	// a crawl calls the host. Silo stops a plugin after 30 minutes without a
+	// call either way.
 	keepAliveInterval = 10 * time.Minute
 )
+
+// keepHostAlive calls the host until ctx ends, so Silo does not stop the
+// plugin while it works on its own. Tests replace it.
+var keepHostAlive = func(ctx context.Context) {
+	keepAlive(ctx, keepAliveInterval, callHost)
+}
 
 // liveStartDelay is how long a new plugin process waits before following
 // Shoko. Silo starts a short-lived process with the submitted settings to test
@@ -140,7 +147,7 @@ func (s *runtimeServer) startLiveUpdates(state configuredState) (*liveUpdates, c
 			go updates.queue.Run(ctx)
 			go updates.watchShowPosters(ctx)
 		}
-		go keepAlive(ctx, keepAliveInterval, callHost)
+		go keepHostAlive(ctx)
 		go updates.sweepRegularly(ctx)
 		go updates.writeStatusFiles(ctx)
 		watcher.Run(ctx)
@@ -149,10 +156,10 @@ func (s *runtimeServer) startLiveUpdates(state configuredState) (*liveUpdates, c
 }
 
 // keepAlive calls the host every interval until ctx ends. Listening to Shoko
-// does not count as use to Silo (Silo-Server/silo-server#3960), which would
-// otherwise stop the plugin, and with it live updates, whenever nothing calls
-// it, such as while the Autoscan source is off. Silo does not honour a
-// stay_running manifest setting yet.
+// and crawling it do not count as use to Silo (Silo-Server/silo-server#3960),
+// which would otherwise stop the plugin, and with it live updates or a
+// background crawl, whenever nothing calls it, such as while the Autoscan
+// source is off. Silo does not honour a stay_running manifest setting yet.
 func keepAlive(ctx context.Context, interval time.Duration, call func(context.Context) error) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -165,7 +172,7 @@ func keepAlive(ctx context.Context, interval time.Duration, call func(context.Co
 		}
 		err := call(ctx)
 		if err != nil && !failed && ctx.Err() == nil {
-			logf("shokoanime: could not tell Silo that live updates are running: %v", err)
+			logf("shokoanime: could not tell Silo that the plugin is still working: %v", err)
 		}
 		failed = err != nil
 	}
