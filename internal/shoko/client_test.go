@@ -488,3 +488,45 @@ func TestNotFoundTellsAMissingItemFromAMissingRoute(t *testing.T) {
 		t.Fatalf("managed folders while APIv3 is off = %v", err)
 	}
 }
+
+// Daily servers send the entries a file is linked to directly, and a file
+// linked only to sources other than AniDB has no SeriesIDs
+// (ShokoAnime/ShokoServer@ebb30535).
+func TestFileLinkedOnlyToOtherSources(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		sources []string
+		only    bool
+	}{
+		{
+			name:    "only TMDB",
+			body:    `{"ID":1,"SeriesIDs":[],"MetadataCrossReferences":[{"IDs":["tmdb://episode/12","TMDB://show/3"],"PercentageStart":0,"PercentageEnd":100},{"IDs":["tvdb://episode/9"]}]}`,
+			sources: []string{"tmdb", "tvdb"},
+			only:    true,
+		},
+		{
+			// Only a file without AniDB links keeps them, so the crawl state
+			// does not store them for every file.
+			name: "AniDB too",
+			body: `{"ID":2,"SeriesIDs":[{"SeriesID":{"ID":7},"EpisodeIDs":[{"ID":42}]}],"MetadataCrossReferences":[{"IDs":["anidb://episode/5"]}]}`,
+		},
+		{name: "unrecognized", body: `{"ID":3,"SeriesIDs":[],"MetadataCrossReferences":[]}`},
+		{name: "stable server", body: `{"ID":4,"SeriesIDs":[]}`},
+		{name: "unreadable IDs", body: `{"ID":5,"MetadataCrossReferences":[{"IDs":["","tmdb"]}]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var file File
+			if err := json.Unmarshal([]byte(tt.body), &file); err != nil {
+				t.Fatal(err)
+			}
+			if got := MetadataSources(file.MetadataCrossReferences); !reflect.DeepEqual(got, tt.sources) {
+				t.Errorf("MetadataSources = %v, want %v", got, tt.sources)
+			}
+			if got := file.LinkedOnlyElsewhere(); got != tt.only {
+				t.Errorf("LinkedOnlyElsewhere = %v, want %v", got, tt.only)
+			}
+		})
+	}
+}

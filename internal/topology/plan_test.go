@@ -335,3 +335,33 @@ func TestChooseLocationPrefersTheFileItselfOverItsLinks(t *testing.T) {
 		t.Fatalf("inaccessible file and accessible link: chose %d, want 11", got)
 	}
 }
+
+// A file Shoko links only to sources other than AniDB has no series to go
+// under, so the plan says why it is left out instead of dropping it silently.
+func TestBuildReportsAFileLinkedOnlyToOtherSources(t *testing.T) {
+	snapshot := shoko.Snapshot{
+		Files: []shoko.File{
+			{
+				ID:                      9,
+				Locations:               []shoko.Location{{ManagedFolderID: 1, RelativePath: "Show/Episode.mkv", IsAccessible: true}},
+				MetadataCrossReferences: []shoko.MetadataCrossReference{{IDs: []string{"tmdb://episode/12"}}},
+			},
+			{
+				// Unrecognized files are common and stay quiet.
+				ID:        10,
+				Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: "Show/Unknown.mkv", IsAccessible: true}},
+			},
+		},
+	}
+	plan, err := Build(snapshot, Policy{Mode: ModeAniDB, VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Entries) != 0 {
+		t.Fatalf("entries = %#v", plan.Entries)
+	}
+	want := []Diagnostic{{FileID: 9, Message: linkedOnlyElsewhereMessage, Severity: "warning"}}
+	if !slices.Equal(plan.Diagnostics, want) {
+		t.Fatalf("diagnostics = %#v", plan.Diagnostics)
+	}
+}

@@ -384,3 +384,34 @@ func (h *blockingHandler) Apply(_ context.Context, batch Batch) Batch {
 	h.applied <- batch
 	return Batch{}
 }
+
+// A hashed file Shoko links only to sources other than AniDB calls for no
+// work, but is named in the log so it is not dropped silently.
+func TestLinkedOnlyElsewhere(t *testing.T) {
+	tests := []struct {
+		name     string
+		target   string
+		argument string
+		fileID   int
+		sources  []string
+		ok       bool
+	}{
+		{"only TMDB", "file:hashed", `{"FileID":8,"CrossReferences":[],"MetadataCrossReferences":[{"IDs":["tmdb://episode/1","tmdb://show/2"]}]}`, 8, []string{"tmdb"}, true},
+		{"AniDB too", "file:hashed", `{"FileID":8,"CrossReferences":[{"AnidbEpisodeID":1}],"MetadataCrossReferences":[{"IDs":["anidb://episode/1"]}]}`, 0, nil, false},
+		{"not matched yet", "file:hashed", `{"FileID":8,"CrossReferences":[],"MetadataCrossReferences":[]}`, 0, nil, false},
+		{"stable server", "ShokoEvent:FileHashed", `{"FileID":8,"CrossReferences":[]}`, 0, nil, false},
+		{"other event", "file:relocated", `{"FileID":8,"MetadataCrossReferences":[{"IDs":["tmdb://episode/1"]}]}`, 0, nil, false},
+		{"no file", "file:hashed", `{"MetadataCrossReferences":[{"IDs":["tmdb://episode/1"]}]}`, 0, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, ok := translate(t, tt.target, tt.argument); ok && tt.ok {
+				t.Fatal("Translate called for work on a file the VFS cannot place")
+			}
+			fileID, sources, ok := LinkedOnlyElsewhere(tt.target, []json.RawMessage{json.RawMessage(tt.argument)})
+			if fileID != tt.fileID || !reflect.DeepEqual(sources, tt.sources) || ok != tt.ok {
+				t.Fatalf("LinkedOnlyElsewhere = %d, %v, %v", fileID, sources, ok)
+			}
+		})
+	}
+}

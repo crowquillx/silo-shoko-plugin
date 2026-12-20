@@ -129,6 +129,11 @@ func Build(snapshot shoko.Snapshot, policy Policy) (Plan, error) {
 	return plan, nil
 }
 
+// linkedOnlyElsewhereMessage is the diagnostic for a file Shoko links only to
+// sources other than AniDB. The VFS follows AniDB, so it has no series or
+// episode to place the file under.
+const linkedOnlyElsewhereMessage = "Shoko links the file only to sources other than AniDB, so the VFS leaves it out"
+
 // addFile adds an entry for each episode the file is linked to. Unless the
 // policy includes variations, a variation is skipped for the episodes in
 // covered: those a file that is not a variation already has a link for.
@@ -147,6 +152,14 @@ func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.Fil
 			FileID:   file.ID,
 			Message:  fmt.Sprintf("managed-folder relative path %q escapes its source root", location.RelativePath),
 			Severity: "error",
+		})
+		return
+	}
+	if file.LinkedOnlyElsewhere() {
+		plan.Diagnostics = append(plan.Diagnostics, Diagnostic{
+			FileID:   file.ID,
+			Message:  linkedOnlyElsewhereMessage,
+			Severity: "warning",
 		})
 		return
 	}

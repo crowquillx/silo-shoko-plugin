@@ -10,6 +10,7 @@ package shoko
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -133,8 +134,60 @@ type File struct {
 	IsIgnored   bool                 `json:"isIgnored"`
 	Locations   []Location           `json:"locations"`
 	SeriesIDs   []FileCrossReference `json:"seriesIds"`
-	Created     time.Time            `json:"created"`
-	Updated     time.Time            `json:"updated"`
+	// MetadataCrossReferences lists the entries of any source the file is
+	// linked to directly. Daily servers send it since
+	// ShokoAnime/ShokoServer@ebb30535; a file linked only to sources other
+	// than AniDB has these and no SeriesIDs.
+	// The plugin keeps them only for such a file; see UnmarshalJSON.
+	MetadataCrossReferences []MetadataCrossReference `json:"metadataCrossReferences,omitempty"`
+	Created                 time.Time                `json:"created"`
+	Updated                 time.Time                `json:"updated"`
+}
+
+// UnmarshalJSON keeps a file's direct links only when it has no AniDB link,
+// the one case the plugin reads them for, so the crawl state does not store
+// them for every file.
+func (f *File) UnmarshalJSON(data []byte) error {
+	type plain File
+	var value plain
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if len(value.SeriesIDs) > 0 {
+		value.MetadataCrossReferences = nil
+	}
+	*f = File(value)
+	return nil
+}
+
+// MetadataCrossReference is one entry a file is linked to directly. Each ID is
+// written <source>://<entity type>/<id>, such as tmdb://episode/1.
+type MetadataCrossReference struct {
+	IDs []string `json:"ids"`
+}
+
+// LinkedOnlyElsewhere reports whether Shoko links the file to entries of
+// sources other than AniDB and to no AniDB episode, which the VFS, built
+// from AniDB, cannot place.
+func (f File) LinkedOnlyElsewhere() bool {
+	return len(f.SeriesIDs) == 0 && len(MetadataSources(f.MetadataCrossReferences)) > 0
+}
+
+// MetadataSources returns the sources, such as tmdb, that references name, in
+// order of first appearance.
+func MetadataSources(references []MetadataCrossReference) []string {
+	var sources []string
+	for _, reference := range references {
+		for _, id := range reference.IDs {
+			source, _, found := strings.Cut(id, "://")
+			source = strings.ToLower(strings.TrimSpace(source))
+			if !found || source == "" || slices.Contains(sources, source) {
+				continue
+			}
+			sources = append(sources, source)
+		}
+	}
+	return sources
 }
 
 type AnimeMetadata struct {

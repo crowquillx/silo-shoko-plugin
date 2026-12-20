@@ -196,6 +196,8 @@ func (w *Watcher) listen(ctx context.Context, reconnect bool, onConnect func()) 
 		}
 		if batch, ok := Translate(invocation.Target, invocation.Arguments); ok {
 			w.add(batch)
+		} else if fileID, sources, ok := LinkedOnlyElsewhere(invocation.Target, invocation.Arguments); ok {
+			w.config.Logf("shokoanime: Shoko links file %d only to %s, not AniDB, so the VFS leaves it out", fileID, strings.Join(sources, ", "))
 		}
 	}
 }

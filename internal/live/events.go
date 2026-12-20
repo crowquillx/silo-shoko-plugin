@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/crowquillx/silo-shoko-plugin/internal/reconcile"
+	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 )
 
 // HubPath and Feeds name Shoko's aggregate hub and the feeds it pushes. Daily
@@ -110,6 +111,27 @@ type fileEvent struct {
 type hashedEvent struct {
 	FileID          *int              `json:"FileID"`
 	CrossReferences []json.RawMessage `json:"CrossReferences"`
+	// MetadataCrossReferences lists the entries of any source the file is
+	// linked to directly, on daily servers.
+	MetadataCrossReferences []shoko.MetadataCrossReference `json:"MetadataCrossReferences"`
+}
+
+// LinkedOnlyElsewhere returns the file of a hashed-file event that Shoko links
+// only to sources other than AniDB, and those sources. The VFS follows AniDB,
+// so it cannot place such a file, and Translate calls for no work for it.
+func LinkedOnlyElsewhere(target string, arguments []json.RawMessage) (fileID int, sources []string, ok bool) {
+	if !hashedEvents[target] || len(arguments) == 0 {
+		return 0, nil, false
+	}
+	var event hashedEvent
+	if json.Unmarshal(arguments[0], &event) != nil || event.FileID == nil || *event.FileID <= 0 || len(event.CrossReferences) > 0 {
+		return 0, nil, false
+	}
+	sources = shoko.MetadataSources(event.MetadataCrossReferences)
+	if len(sources) == 0 {
+		return 0, nil, false
+	}
+	return *event.FileID, sources, true
 }
 
 type metadataEvent struct {
