@@ -153,7 +153,7 @@
               {
                 "key": "api_key",
                 "label": "Silo API key",
-                "description": "An API key for the Silo account that owns this profile. To mark your Silo plays in Shoko it must be an administrator's account, since Silo hides file names from others. Stored with this connection.",
+                "description": "An account key (not a profile key) of the Silo account that owns this profile, with no scope limits. To mark your Silo plays in Shoko it must be an administrator's account, since Silo hides file names from others and from profile keys. Stored with this connection.",
                 "control": "ADMIN_FORM_CONTROL_PASSWORD",
                 "secret": true,
                 "required": true

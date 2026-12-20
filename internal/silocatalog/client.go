@@ -228,7 +228,7 @@ type Item struct {
 	FilesHidden bool
 }
 
-var errFilesHidden = &Error{PermissionDenied, "Silo hides file names from this Silo API key's account, so the Shoko episode cannot be found; reconnect with an API key of a Silo administrator's account"}
+var errFilesHidden = &Error{PermissionDenied, "Silo hides file names from this Silo API key, so the Shoko episode cannot be found; reconnect with an account key of a Silo administrator's account, with no scope limits (Silo hides file names from profile keys too)"}
 
 // Item returns the profile's view of a catalog item. found is false when Silo
 // has no such item for the profile.
@@ -373,7 +373,7 @@ func (c *Client) request(ctx context.Context, apiPath, profileID string, target 
 	case http.StatusUnauthorized:
 		return response.StatusCode, &Error{InvalidCredential, "Silo rejected the Silo API key; reconnect with a valid key"}
 	case http.StatusForbidden:
-		return response.StatusCode, &Error{PermissionDenied, "Silo denied access to the selected profile"}
+		return response.StatusCode, &Error{PermissionDenied, "Silo denied the Silo API key access to the selected profile; use an account key of the account that owns the profile, with no scope limits, not a profile key"}
 	case http.StatusTooManyRequests:
 		return response.StatusCode, &Error{RateLimited, "Silo's request limit was reached; try again"}
 	default:
