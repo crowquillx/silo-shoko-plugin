@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFilesForManagedFolderUsesAPIKeyAndPaginationShape(t *testing.T) {
@@ -528,5 +529,46 @@ func TestFileLinkedOnlyToOtherSources(t *testing.T) {
 				t.Errorf("LinkedOnlyElsewhere = %v, want %v", got, tt.only)
 			}
 		})
+	}
+}
+
+func TestIsUnreachableMeansNoCompleteReply(t *testing.T) {
+	for name, test := range map[string]struct {
+		handler http.HandlerFunc
+		want    bool
+	}{
+		"no answer": {func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, true},
+		"body never ends": {func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"watched":`)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}, true},
+		"dropped before the reply": {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+		"dropped during the reply": {func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			fmt.Fprint(w, `{"watched":`)
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}, true},
+		"HTTP 500":        {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, false},
+		"HTTP 408":        {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusRequestTimeout) }, false},
+		"HTTP 504":        {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) }, false},
+		"unreadable JSON": {func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"watched":`) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(test.handler)
+			defer server.Close()
+			client, err := NewClient(Config{BaseURL: server.URL, APIKey: "test-key", HTTPClient: &http.Client{Timeout: 500 * time.Millisecond}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.EpisodeWatched(context.Background(), 1)
+			if err == nil || IsUnreachable(err) != test.want {
+				t.Fatalf("IsUnreachable(%v) = %t, want %t", err, IsUnreachable(err), test.want)
+			}
+		})
+	}
+	if IsUnreachable(nil) {
+		t.Fatal("a request that worked counts as unreachable")
 	}
 }

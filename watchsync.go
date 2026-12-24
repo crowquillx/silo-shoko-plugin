@@ -132,8 +132,9 @@ func (s *watchSyncServer) ApplyEvents(ctx context.Context, req *pluginv1.WatchSy
 	results := make([]*pluginv1.WatchSyncApplyResult, 0, len(req.GetEvents()))
 	// An exported history often holds several plays of one episode.
 	watched := make(map[int]bool)
+	reach := &shokoReach{}
 	for _, event := range req.GetEvents() {
-		result := applyWatchEvent(ctx, silo, shokoClient, watched, event)
+		result := applyWatchEvent(ctx, silo, shokoClient, reach, watched, event)
 		if fault := result.GetFault(); fault.GetCode() == pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_INVALID_CREDENTIAL {
 			// A rejected key fails every event. Reporting it for the whole
 			// batch makes Silo keep the events and ask for a reconnect.
@@ -257,12 +258,38 @@ func remoteWatchedState(episode shoko.Episode) (*pluginv1.WatchSyncRemoteState, 
 	}, notSkipped
 }
 
+// maxShokoMisses is how many requests in a row may get no reply before the rest
+// of a batch stops asking Shoko.
+const maxShokoMisses = 2
+
+var errShokoSkipped = errors.New("Shoko did not answer the requests before this one")
+
+// shokoReach spares a batch a full timeout for every play while Shoko accepts
+// connections but does not answer. After maxShokoMisses requests in a row
+// without a reply, try fails at once with an error that maps to the same fault
+// as an unreachable Shoko, so Silo sends those plays again later.
+type shokoReach struct{ misses int }
+
+func (r *shokoReach) try(request func() error) error {
+	if r.misses >= maxShokoMisses {
+		return errShokoSkipped
+	}
+	err := request()
+	if shoko.IsUnreachable(err) {
+		r.misses++
+	} else {
+		r.misses = 0
+	}
+	return err
+}
+
 // applyWatchEvent marks the Shoko episodes behind a finished play watched.
 // Every other event is acknowledged without a change.
 func applyWatchEvent(
 	ctx context.Context,
 	silo *silocatalog.Client,
 	shokoClient func() (*shoko.Client, *pluginv1.WatchSyncFault),
+	reach *shokoReach,
 	watched map[int]bool,
 	event *pluginv1.WatchSyncEvent,
 ) *pluginv1.WatchSyncApplyResult {
@@ -277,9 +304,9 @@ func applyWatchEvent(
 	}
 	switch event.GetOperation() {
 	case pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_SCROBBLE_STOP:
-		return applyFinishedPlay(ctx, silo, shokoClient, watched, event, result)
+		return applyFinishedPlay(ctx, silo, shokoClient, reach, watched, event, result)
 	case pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_MARK_WATCHED:
-		return applyExportedPlay(ctx, silo, shokoClient, watched, event, result)
+		return applyExportedPlay(ctx, silo, shokoClient, reach, watched, event, result)
 	}
 	return result
 }
@@ -290,6 +317,7 @@ func applyFinishedPlay(
 	ctx context.Context,
 	silo *silocatalog.Client,
 	shokoClient func() (*shoko.Client, *pluginv1.WatchSyncFault),
+	reach *shokoReach,
 	watched map[int]bool,
 	event *pluginv1.WatchSyncEvent,
 	result *pluginv1.WatchSyncApplyResult,
@@ -317,7 +345,7 @@ func applyFinishedPlay(
 		// Not a Shoko VFS item, such as a play from another library.
 		return result
 	}
-	return markEpisodes(ctx, shokoClient, watched, episodes, false, result)
+	return markEpisodes(ctx, shokoClient, reach, watched, episodes, false, result)
 }
 
 // applyExportedPlay marks the item's Shoko episodes watched for a play in the
@@ -328,6 +356,7 @@ func applyExportedPlay(
 	ctx context.Context,
 	silo *silocatalog.Client,
 	shokoClient func() (*shoko.Client, *pluginv1.WatchSyncFault),
+	reach *shokoReach,
 	watched map[int]bool,
 	event *pluginv1.WatchSyncEvent,
 	result *pluginv1.WatchSyncApplyResult,
@@ -355,7 +384,7 @@ func applyExportedPlay(
 			SafeMessage: "the item is not from the Shoko VFS",
 		})
 	}
-	return markEpisodes(ctx, shokoClient, watched, episodes, true, result)
+	return markEpisodes(ctx, shokoClient, reach, watched, episodes, true, result)
 }
 
 // markEpisodes marks episodes watched in Shoko. watched remembers, for one
@@ -364,6 +393,7 @@ func applyExportedPlay(
 func markEpisodes(
 	ctx context.Context,
 	shokoClient func() (*shoko.Client, *pluginv1.WatchSyncFault),
+	reach *shokoReach,
 	watched map[int]bool,
 	episodes []int,
 	skipWatched bool,
@@ -378,8 +408,10 @@ func markEpisodes(
 		if skipWatched {
 			known, ok := watched[episodeID]
 			if !ok {
-				var err error
-				known, err = client.EpisodeWatched(ctx, episodeID)
+				err := reach.try(func() (err error) {
+					known, err = client.EpisodeWatched(ctx, episodeID)
+					return err
+				})
 				if err != nil {
 					return faultResult(result, episodeFault(episodeID, err, "read"))
 				}
@@ -389,7 +421,7 @@ func markEpisodes(
 				continue
 			}
 		}
-		if err := client.MarkEpisodeWatched(ctx, episodeID); err != nil {
+		if err := reach.try(func() error { return client.MarkEpisodeWatched(ctx, episodeID) }); err != nil {
 			return faultResult(result, episodeFault(episodeID, err, "mark"))
 		}
 		watched[episodeID] = true

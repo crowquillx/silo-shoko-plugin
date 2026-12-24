@@ -501,6 +501,209 @@ func TestApplyEventsRetriesWhenShokoIsDown(t *testing.T) {
 	}
 }
 
+// flakyShoko answers Silo's requests normally and each Shoko request as answer
+// says: 0 passes it on, -1 times out, and any other value is an HTTP status.
+type flakyShoko struct {
+	answer   func(request int) int
+	requests int
+}
+
+func (f *flakyShoko) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !strings.HasPrefix(r.URL.Path, "/api/v3/") {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	f.requests++
+	switch answer := f.answer(f.requests); answer {
+	case 0:
+		return http.DefaultTransport.RoundTrip(r)
+	case -1:
+		return nil, context.DeadlineExceeded
+	default:
+		return &http.Response{StatusCode: answer, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	}
+}
+
+func episodeFile(id int) string {
+	return strings.Replace(testVFSFile, "Episode=42", fmt.Sprintf("Episode=%d", id), 1)
+}
+
+// Once Shoko stops answering, only the plays that need it are put off, and
+// every event still gets the result it would have got by asking.
+func TestApplyEventsStopsAskingAShokoThatDoesNotAnswer(t *testing.T) {
+	backends, server := newFakeBackends(t)
+	for i := 1; i <= 6; i++ {
+		id := fmt.Sprint("item-", i)
+		backends.items[id] = itemJSON(id, true, episodeFile(i))
+	}
+	backends.items["known-and-new"] = itemJSON("known-and-new", true, episodeFile(1), episodeFile(7))
+	backends.items["movie"] = itemJSON("movie", true, "/media/movies/Some Movie (2020)/Some Movie (2020).mkv")
+	backends.items["broken"] = "{"
+	srv := configuredWatchSync(t, server.URL)
+	// The first play is read and marked; nothing is answered after that.
+	remote := &flakyShoko{answer: func(request int) int {
+		if request <= 2 {
+			return 0
+		}
+		return -1
+	}}
+	srv.httpClient = &http.Client{Transport: remote}
+
+	const (
+		applied   = pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_APPLIED
+		unchanged = pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_NO_CHANGE
+		retry     = pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_RETRY
+		rejected  = pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_REJECTED
+
+		none      = pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_UNSPECIFIED
+		temporary = pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_TEMPORARY
+		permanent = pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_PERMANENT
+		invalid   = pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_INVALID_REQUEST
+
+		noShoko = "could not reach Shoko; try again"
+		badSilo = "Silo returned an unreadable response"
+	)
+	tests := []struct {
+		event   *pluginv1.WatchSyncEvent
+		status  pluginv1.WatchSyncApplyStatus
+		code    pluginv1.WatchSyncFaultCode
+		message string
+	}{
+		{exportEvent("", "item-1"), applied, none, ""},
+		{exportEvent("", "item-2"), retry, temporary, noShoko}, // first miss
+		// Neither a Silo failure nor a play Shoko is not asked about says
+		// anything about Shoko, so the count stands.
+		{exportEvent("", "broken"), retry, temporary, badSilo},
+		{exportEvent("", "item-1"), unchanged, none, ""},
+		{stopEvent("item-3", true, 1400, 1420), retry, temporary, noShoko}, // second miss
+		{exportEvent("", "item-4"), retry, temporary, noShoko},
+		{stopEvent("item-5", true, 1400, 1420), retry, temporary, noShoko},
+		{exportEvent("", "item-1"), unchanged, none, ""},
+		{exportEvent("", "known-and-new"), retry, temporary, noShoko},
+		{exportEvent("", "movie"), rejected, permanent, "the item is not from the Shoko VFS"},
+		{stopEvent("movie", true, 1400, 1420), unchanged, none, ""},
+		{exportEvent("", "deleted"), rejected, permanent, "the item is no longer in Silo"},
+		{exportEvent("", ""), rejected, invalid, "the watch event has no Silo item ID"},
+		{exportEvent("", "broken"), retry, temporary, badSilo},
+		{stopEvent("item-6", false, 300, 1420), unchanged, none, ""},
+		{exportEvent("", "item-6"), retry, temporary, noShoko},
+	}
+	var events []*pluginv1.WatchSyncEvent
+	for i, test := range tests {
+		test.event.EventId = fmt.Sprint("event-", i)
+		events = append(events, test.event)
+	}
+	response, err := srv.ApplyEvents(context.Background(), &pluginv1.WatchSyncApplyEventsRequest{Context: watchContext(server.URL), Events: events})
+	if err != nil || response.GetFault() != nil || len(response.GetResults()) != len(tests) {
+		t.Fatalf("err = %v, response = %v", err, response)
+	}
+	for i, result := range response.GetResults() {
+		test := tests[i]
+		if result.GetEventId() != test.event.GetEventId() || result.GetStatus() != test.status ||
+			result.GetFault().GetCode() != test.code || result.GetFault().GetSafeMessage() != test.message {
+			t.Errorf("result %d = %v, want %v, %v, %q", i, result, test.status, test.code, test.message)
+		}
+	}
+	if remote.requests != 4 {
+		t.Errorf("Shoko requests = %d, want 4: a read and a mark, then 2 without an answer", remote.requests)
+	}
+	if got := backends.markedEpisodes(); !reflect.DeepEqual(got, []string{"1"}) {
+		t.Errorf("marked = %v, want [1]", got)
+	}
+}
+
+// Failures that are not in a row, and error statuses however many, put
+// nothing off.
+func TestApplyEventsKeepsAskingAShokoThatAnswers(t *testing.T) {
+	for name, test := range map[string]struct {
+		answers []int // repeated
+		marked  int
+	}{
+		"every other request times out": {[]int{-1, 0}, 5},
+		"timeouts between errors":       {[]int{-1, http.StatusInternalServerError}, 0},
+		"only errors":                   {[]int{http.StatusServiceUnavailable}, 0},
+		"only gateway timeouts":         {[]int{http.StatusGatewayTimeout}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backends, server := newFakeBackends(t)
+			srv := configuredWatchSync(t, server.URL)
+			remote := &flakyShoko{answer: func(request int) int { return test.answers[(request-1)%len(test.answers)] }}
+			srv.httpClient = &http.Client{Transport: remote}
+			var events []*pluginv1.WatchSyncEvent
+			for i := 1; i <= 10; i++ {
+				id := fmt.Sprint("item-", i)
+				backends.items[id] = itemJSON(id, true, episodeFile(i))
+				events = append(events, stopEvent(id, true, 1400, 1420))
+			}
+			response, err := srv.ApplyEvents(context.Background(), &pluginv1.WatchSyncApplyEventsRequest{Context: watchContext(server.URL), Events: events})
+			if err != nil || response.GetFault() != nil || len(response.GetResults()) != len(events) {
+				t.Fatalf("err = %v, response = %v", err, response)
+			}
+			if remote.requests != len(events) || len(backends.markedEpisodes()) != test.marked {
+				t.Fatalf("Shoko requests = %d, marked = %v; want %d and %d marks", remote.requests, backends.markedEpisodes(), len(events), test.marked)
+			}
+		})
+	}
+}
+
+// A rejected Silo key still fails the whole batch after Shoko is given up on,
+// and a canceled batch still answers every event.
+func TestApplyEventsBatchFailuresWhileShokoDoesNotAnswer(t *testing.T) {
+	backends, server := newFakeBackends(t)
+	var events []*pluginv1.WatchSyncEvent
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprint("item-", i)
+		backends.items[id] = itemJSON(id, true, episodeFile(i))
+		events = append(events, exportEvent(id, id))
+	}
+	for name, cancelAt := range map[string]int{"rejected Silo key": 0, "canceled": 1, "canceled once given up": 2} {
+		t.Run(name, func(t *testing.T) {
+			srv := configuredWatchSync(t, server.URL)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			remote := &flakyShoko{}
+			remote.answer = func(request int) int {
+				if request == cancelAt {
+					cancel()
+				}
+				return -1
+			}
+			srv.httpClient = &http.Client{Transport: remote}
+			if cancelAt == 0 {
+				srv.httpClient.Transport = rejectSiloAfter{remote}
+			}
+			response, err := srv.ApplyEvents(ctx, &pluginv1.WatchSyncApplyEventsRequest{Context: watchContext(server.URL), Events: events})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cancelAt == 0 {
+				if response.GetFault().GetCode() != pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_INVALID_CREDENTIAL || len(response.GetResults()) != 0 || remote.requests != 2 {
+					t.Fatalf("response = %v after %d Shoko requests", response, remote.requests)
+				}
+				return
+			}
+			if remote.requests != cancelAt || len(response.GetResults()) != len(events) {
+				t.Fatalf("Shoko requests = %d, results = %v", remote.requests, response.GetResults())
+			}
+			for i, result := range response.GetResults() {
+				if result.GetEventId() != events[i].GetEventId() || result.GetStatus() != pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_RETRY ||
+					result.GetFault().GetCode() != pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_TEMPORARY {
+					t.Errorf("result %d = %v", i, result)
+				}
+			}
+		})
+	}
+}
+
+// rejectSiloAfter answers Silo's requests with 401 once Shoko was asked twice.
+type rejectSiloAfter struct{ shoko *flakyShoko }
+
+func (r rejectSiloAfter) RoundTrip(request *http.Request) (*http.Response, error) {
+	if r.shoko.requests == 2 && strings.HasPrefix(request.URL.Path, "/api/v2/") {
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: http.NoBody, Request: request}, nil
+	}
+	return r.shoko.RoundTrip(request)
+}
+
 func TestApplyEventsRetriesWhileThePluginIsNotConfigured(t *testing.T) {
 	backends, server := newFakeBackends(t)
 	backends.items["item-1"] = itemJSON("item-1", false, testVFSFile)
