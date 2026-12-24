@@ -62,6 +62,24 @@ type fakeShoko struct {
 	updated string
 	// onRequest, if set, runs for each request with the library locked.
 	onRequest func()
+	// lists is the Shoko generation, 5 or 6, whose lists of groups and series
+	// are served. With 0 the server does not have them.
+	lists int
+	// listCap is the most items a page of those lists holds.
+	listCap int
+	// onList runs before a page of those lists is answered, and answers the
+	// request itself if it returns true.
+	onList func(w http.ResponseWriter, path string, page int) bool
+	// skippedSeries is left out of the list of series, though not of its
+	// group's size, as when it moves between the pages while they are read.
+	skippedSeries int
+	// anidbIDs gives each series an AniDB ID, 10000 above its own.
+	anidbIDs bool
+	// airDates overrides a series' air date, 2020-01-01 by default. An empty
+	// one is unknown.
+	airDates map[int]string
+	// seriesNames overrides a series' name, which is Series <id> by default.
+	seriesNames map[int]string
 }
 
 type fakeFile struct {
@@ -78,6 +96,15 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		if hook != nil {
 			hook()
+		}
+	}
+	if path := strings.TrimPrefix(r.URL.Path, "/api/v3"); path == "/Group" || path == "/Series" || path == "/Series/AniDB" {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		f.mu.Lock()
+		hook := f.onList
+		f.mu.Unlock()
+		if hook != nil && hook(w, path, page) {
+			return
 		}
 	}
 	f.mu.Lock()
@@ -99,6 +126,20 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 	write := func(value any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(value)
+	}
+	writePage := func(list []any) {
+		query := r.URL.Query()
+		size, _ := strconv.Atoi(query.Get("pageSize"))
+		page, _ := strconv.Atoi(query.Get("page"))
+		if size > 100 {
+			http.Error(w, "The field pageSize must be between 0 and 100.", http.StatusBadRequest)
+			return
+		}
+		if f.listCap > 0 {
+			size = min(size, f.listCap)
+		}
+		start := min((page-1)*size, len(list))
+		write(map[string]any{"total": len(list), "list": list[start:min(start+size, len(list))]})
 	}
 	forbidden := func() { http.Error(w, "Accessing it is not allowed for the current user", http.StatusForbidden) }
 	switch {
@@ -128,6 +169,45 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(f.fileJSON(id))
+	case path == "/Group" && f.lists > 0:
+		query := r.URL.Query()
+		list := make([]any, 0)
+		seen := make(map[int]bool)
+		for _, seriesID := range sortedKeys(f.seriesGroup) {
+			group := f.seriesGroup[seriesID]
+			if !seen[group] && !f.hiddenSeries[seriesID] && query.Get("includeEmpty") == "true" && query.Get("topLevelOnly") == "false" {
+				seen[group] = true
+				list = append(list, f.groupJSON(group))
+			}
+		}
+		writePage(list)
+	case path == "/Series" && f.lists > 0:
+		list := make([]any, 0)
+		for _, seriesID := range sortedKeys(f.seriesGroup) {
+			if f.hiddenSeries[seriesID] || seriesID == f.skippedSeries {
+				continue
+			}
+			series := f.seriesJSON(seriesID, f.seriesGroup[seriesID])
+			if f.lists < 6 || r.URL.Query().Get("includeDataFrom") != "AniDB" {
+				delete(series, "aniDB")
+			}
+			list = append(list, series)
+		}
+		writePage(list)
+	case path == "/Series/AniDB" && f.lists > 0:
+		// Anime without a series are listed too. Shoko 6 leaves restricted
+		// ones out, so it is not the place to find a series' data there.
+		if f.lists >= 6 {
+			writePage(nil)
+			return
+		}
+		list := []any{map[string]any{"id": 99999, "type": "TV"}}
+		for _, seriesID := range sortedKeys(f.seriesGroup) {
+			if !f.hiddenSeries[seriesID] {
+				list = append(list, f.seriesJSON(seriesID, 0)["aniDB"])
+			}
+		}
+		writePage(list)
 	case parts[0] == "Series" && len(parts) == 2:
 		group, ok := f.seriesGroup[id]
 		if !ok {
@@ -161,6 +241,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 				order = append(order, seriesID)
 			}
 		}
+		sort.SliceStable(order, func(i, j int) bool { return f.airDate(order[i]) < f.airDate(order[j]) })
 		for _, seriesID := range order {
 			if group, ok := f.seriesGroup[seriesID]; ok && group == id && !f.hiddenSeries[seriesID] {
 				members = append(members, f.seriesJSON(seriesID, id))
@@ -174,11 +255,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 			write(members)
 			return
 		}
-		name := f.groupNames[id]
-		if name == "" {
-			name = fmt.Sprintf("Group %d", id)
-		}
-		write(f.padded(map[string]any{"IDs": map[string]any{"ID": id}, "Name": name}, "description", "sortName"))
+		write(f.groupJSON(id))
 	default:
 		http.NotFound(w, r)
 	}
@@ -219,15 +296,55 @@ func (f *fakeShoko) fileJSON(id int) any {
 	}
 }
 
-func (f *fakeShoko) seriesJSON(id, group int) any {
-	return map[string]any{
-		"ids":  map[string]any{"id": id, "parentGroup": group},
-		"name": fmt.Sprintf("Series %d", id),
-		"aniDB": f.padded(map[string]any{
-			"type": "TV", "airDate": "2020-01-01",
-			"titles": []any{map[string]any{"type": "Synonym", "name": f.padding}},
-		}, "endDate"),
+func (f *fakeShoko) groupJSON(id int) any {
+	name := f.groupNames[id]
+	if name == "" {
+		name = fmt.Sprintf("Group %d", id)
 	}
+	size := 0
+	for seriesID, group := range f.seriesGroup {
+		if group == id && !f.hiddenSeries[seriesID] {
+			size++
+		}
+	}
+	return f.padded(map[string]any{"IDs": map[string]any{"ID": id}, "Name": name, "Size": size}, "description", "sortName")
+}
+
+func (f *fakeShoko) seriesJSON(id, group int) map[string]any {
+	name := f.seriesNames[id]
+	if name == "" {
+		name = fmt.Sprintf("Series %d", id)
+	}
+	anidbID := 0
+	if f.anidbIDs {
+		anidbID = 10000 + id
+	}
+	anime := f.padded(map[string]any{
+		"id": anidbID, "type": "TV", "airDate": f.airDate(id),
+		"titles": []any{map[string]any{"type": "Synonym", "name": f.padding}},
+	}, "endDate")
+	if f.airDate(id) == unknownDate {
+		anime["airDate"] = nil
+	}
+	return map[string]any{
+		"ids":   map[string]any{"id": id, "parentGroup": group, "aniDB": anidbID},
+		"name":  name,
+		"aniDB": anime,
+	}
+}
+
+// unknownDate sorts a series without an air date last, as Shoko does.
+const unknownDate = "9999"
+
+func (f *fakeShoko) airDate(id int) string {
+	date, ok := f.airDates[id]
+	switch {
+	case !ok:
+		return "2020-01-01"
+	case date == "":
+		return unknownDate
+	}
+	return date
 }
 
 func (f *fakeShoko) episodeJSON(id int) any {

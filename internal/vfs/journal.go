@@ -18,6 +18,7 @@ import (
 const (
 	changeJournalVersion = 1
 	changeJournalName    = ".shokoanime-change-journal.jsonl"
+	manifestName         = ".shokoanime-manifest.json"
 	crawlStateName       = ".shokoanime-crawl-state.json"
 	snapshotName         = ".shokoanime-snapshot.json"
 	liveStatusName       = ".shokoanime-live-status.json"
@@ -56,6 +57,11 @@ type ChangeJournalEntry struct {
 // plugin-owned state without duplicating the filename convention.
 func ChangeJournalPath(root string) string {
 	return filepath.Join(filepath.Clean(root), changeJournalName)
+}
+
+// ManifestPath returns where the links the plugin made are recorded.
+func ManifestPath(root string) string {
+	return filepath.Join(filepath.Clean(root), manifestName)
 }
 
 // CrawlStatePath returns the persistent resumable-crawl state location for a
