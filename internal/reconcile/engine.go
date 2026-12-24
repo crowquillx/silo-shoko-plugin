@@ -45,6 +45,11 @@ type Engine struct {
 	viewMu    sync.Mutex
 	view      *View
 	viewStamp fileStamp
+	// unusable is the last snapshot file View read whole and found to be of
+	// another version, of other settings or unfinished. It is compared by
+	// identity too, as a crawl can replace it with a file of the same size
+	// within one tick of a coarse file clock.
+	unusable os.FileInfo
 	// applyMu guards applyState, the snapshot Apply last saved, kept so the
 	// next Apply need not read the file again.
 	applyMu    sync.Mutex
