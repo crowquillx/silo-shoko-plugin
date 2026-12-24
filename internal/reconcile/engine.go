@@ -512,53 +512,59 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 }
 
 func (e *Engine) fetchGroupBatch(ctx context.Context, ids []int) []groupFetch {
-	if len(ids) > e.concurrency {
-		ids = ids[:e.concurrency]
-	}
-	results := make(chan groupFetch, len(ids))
-	for _, id := range ids {
-		go func(id int) {
-			group, err := e.client.Group(ctx, id)
-			if err == nil {
-				var series []shoko.Series
-				series, err = e.client.GroupSeries(ctx, id)
-				results <- groupFetch{id: id, group: group, series: series, err: err}
-				return
-			}
-			results <- groupFetch{id: id, err: err}
-		}(id)
-	}
-	resultList := make([]groupFetch, 0, len(ids))
-	for range ids {
-		resultList = append(resultList, <-results)
-	}
+	resultList := lookUp(ctx, e.concurrency, ids, func(id int) (groupFetch, error) {
+		group, err := e.client.Group(ctx, id)
+		if err != nil {
+			return groupFetch{id: id, err: err}, err
+		}
+		series, err := e.client.GroupSeries(ctx, id)
+		return groupFetch{id: id, group: group, series: series, err: err}, err
+	})
 	sort.Slice(resultList, func(i, j int) bool { return resultList[i].id < resultList[j].id })
 	return resultList
 }
 
 func (e *Engine) fetchSeriesBatch(ctx context.Context, ids []int) []seriesFetch {
-	if len(ids) > e.concurrency {
-		ids = ids[:e.concurrency]
-	}
-	results := make(chan seriesFetch, len(ids))
-	for _, id := range ids {
-		go func(id int) {
-			series, err := e.client.Series(ctx, id)
-			if err == nil {
-				var episodes []shoko.Episode
-				episodes, err = e.client.Episodes(ctx, id)
-				results <- seriesFetch{id: id, series: series, episodes: episodes, err: err}
-				return
-			}
-			results <- seriesFetch{id: id, err: err}
-		}(id)
-	}
-	resultList := make([]seriesFetch, 0, len(ids))
-	for range ids {
-		resultList = append(resultList, <-results)
-	}
+	resultList := lookUp(ctx, e.concurrency, ids, func(id int) (seriesFetch, error) {
+		series, err := e.client.Series(ctx, id)
+		if err != nil {
+			return seriesFetch{id: id, err: err}, err
+		}
+		episodes, err := e.client.Episodes(ctx, id)
+		return seriesFetch{id: id, series: series, episodes: episodes, err: err}, err
+	})
 	sort.Slice(resultList, func(i, j int) bool { return resultList[i].id < resultList[j].id })
 	return resultList
+}
+
+// lookUp calls fetch for ids in order, starting the next one as soon as one of
+// the workers is free, so that one slow reply does not hold up the others. It
+// starts no more once a lookup fails, ctx ends or the state is due to be saved,
+// and returns the result of every lookup it started, failed ones included.
+func lookUp[T any](ctx context.Context, workers int, ids []int, fetch func(id int) (T, error)) []T {
+	type reply struct {
+		value T
+		err   error
+	}
+	replies := make(chan reply, workers)
+	start := time.Now()
+	results := make([]T, 0, workers)
+	for next, running, stop := 0, 0, false; ; {
+		for ; !stop && running < workers && next < len(ids); next++ {
+			running++
+			go func(id int) {
+				value, err := fetch(id)
+				replies <- reply{value, err}
+			}(ids[next])
+		}
+		if running == 0 {
+			return results
+		}
+		item := <-replies
+		running--
+		results = append(results, item.value)
+		stop = stop || item.err != nil || ctx.Err() != nil || time.Since(start) >= stateSaveInterval
+	}
 }
 
 type episodeFetch struct {
