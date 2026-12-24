@@ -28,6 +28,17 @@ const (
 	importFolderRoute  = "/ImportFolder"
 )
 
+// transport is Go's default transport, except that it keeps a connection for
+// every worker of a crawl, and some for the metadata requests beside it. Go
+// keeps two per host, so most of a crawl's requests had to connect again. All
+// clients share it: they are replaced when the settings change, and made for
+// each watch-sync call, and one of their own would leave connections behind.
+var transport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConnsPerHost = 2 * defaultConcurrency
+	return t
+}()
+
 // HTTPError reports a non-2xx response from Shoko. Detail is already redacted.
 type HTTPError struct {
 	Endpoint   string
@@ -100,7 +111,7 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 45 * time.Second}
+		cfg.HTTPClient = &http.Client{Timeout: 45 * time.Second, Transport: transport}
 	}
 	return &Client{httpClient: cfg.HTTPClient, baseURL: u, apiKey: strings.TrimSpace(cfg.APIKey), concurrency: defaultConcurrency}, nil
 }
