@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -196,11 +197,14 @@ func (r *Reconciler) ReconcileLockedWith(ctx context.Context, plan topology.Plan
 		return Result{}, err
 	}
 	result := Result{DryRun: dryRun, Actions: make([]Action, 0), Failures: failures}
-	for key, old := range previous.Entries {
+	var obsolete []string
+	for _, key := range keysByPath(previous.Entries) {
+		old := previous.Entries[key]
 		item, keep := desired[key]
 		if keep && item.LogicalPath == old.LogicalPath {
 			continue
 		}
+		obsolete = append(obsolete, key)
 		reason := "no longer present in Shoko snapshot"
 		if keep {
 			reason = ReasonMoved
@@ -212,9 +216,17 @@ func (r *Reconciler) ReconcileLockedWith(ctx context.Context, plan topology.Plan
 			Reason:      reason,
 		})
 	}
-	for key, item := range desired {
+	keys := keysByPath(desired)
+	intact := make([]bool, len(keys))
+	parallel(len(keys), func(i int) {
+		item := desired[keys[i]]
+		old, existed := previous.Entries[keys[i]]
+		intact[i] = existed && old == item && (options.TrustUnchanged || r.linkMatches(item.LogicalPath, item.TargetPath))
+	})
+	for i, key := range keys {
+		item := desired[key]
 		old, existed := previous.Entries[key]
-		if existed && old.LogicalPath == item.LogicalPath && old.TargetPath == item.TargetPath && (options.TrustUnchanged || r.linkMatches(item.LogicalPath, item.TargetPath)) {
+		if intact[i] {
 			result.Actions = append(result.Actions, Action{Kind: "unchanged", LogicalPath: item.LogicalPath, TargetPath: item.TargetPath})
 			continue
 		}
@@ -246,18 +258,25 @@ func (r *Reconciler) ReconcileLockedWith(ctx context.Context, plan topology.Plan
 		failed[item.LogicalPath] = err.Error()
 		result.Failures = append(result.Failures, Failure{LogicalPath: item.LogicalPath, TargetPath: item.TargetPath, Reason: err.Error()})
 	}
-	emptied := make(map[string]struct{})
-	for key, old := range previous.Entries {
-		item, keep := desired[key]
-		if keep && item.LogicalPath == old.LogicalPath {
-			continue
+	// Every removal is done before the first write, since a new link can take
+	// the path of an old one, or need a folder where an old one is.
+	errs := make([]error, len(obsolete))
+	parallelFolders(obsolete, previous.Entries, func(from, to int) {
+		for i := from; i < to; i++ {
+			errs[i] = r.removeOwned(previous.Entries[obsolete[i]])
 		}
+	})
+	emptied := make(map[string]struct{})
+	removed := make(map[string]bool, len(obsolete))
+	for i, key := range obsolete {
+		old := previous.Entries[key]
 		if linkPath, err := r.logicalPath(old.LogicalPath); err == nil {
 			emptied[filepath.Dir(linkPath)] = struct{}{}
+			removed[strings.ToLower(linkPath)] = true
 		}
-		if err := r.removeOwned(old); err != nil {
+		if err := errs[i]; err != nil {
 			fail(old, err)
-			if !keep {
+			if _, keep := desired[key]; !keep {
 				entries[key] = old
 			} else {
 				// The key goes on to record the link's new path, so the old
@@ -266,19 +285,39 @@ func (r *Reconciler) ReconcileLockedWith(ctx context.Context, plan topology.Plan
 			}
 		}
 	}
-	dirs := make(verifiedDirs)
 	written := 0
-	for key, item := range desired {
-		old, existed := previous.Entries[key]
-		sameLogicalPath := existed && old.LogicalPath == item.LogicalPath
-		if sameLogicalPath && old.TargetPath == item.TargetPath && (options.TrustUnchanged || r.linkMatches(item.LogicalPath, item.TargetPath)) {
+	var pending []string
+	for i, key := range keys {
+		item := desired[key]
+		if intact[i] && len(removed) > 0 {
+			// A path can be recorded twice, as a link and as one left to remove.
+			// Removing the second took the first with it. The case is ignored
+			// because the output root's filesystem may ignore it.
+			if linkPath, err := r.logicalPath(item.LogicalPath); err != nil || removed[strings.ToLower(linkPath)] {
+				intact[i] = r.linkMatches(item.LogicalPath, item.TargetPath)
+			}
+		}
+		if intact[i] {
 			entries[key] = item
 			written++
 			continue
 		}
-		if err := r.writeLink(item, previousItem(old, sameLogicalPath), dirs); err != nil {
+		pending = append(pending, key)
+	}
+	errs = make([]error, len(pending))
+	parallelFolders(pending, desired, func(from, to int) {
+		dirs := make(verifiedDirs)
+		for i := from; i < to; i++ {
+			item := desired[pending[i]]
+			old, existed := previous.Entries[pending[i]]
+			errs[i] = r.writeLink(item, previousItem(old, existed && old.LogicalPath == item.LogicalPath), dirs)
+		}
+	})
+	for i, key := range pending {
+		item := desired[key]
+		if err := errs[i]; err != nil {
 			fail(item, err)
-			if sameLogicalPath {
+			if old, existed := previous.Entries[key]; existed && old.LogicalPath == item.LogicalPath {
 				entries[key] = old
 			}
 			continue
@@ -327,8 +366,24 @@ func (r *Reconciler) validatePlan(plan topology.Plan, trusted Manifest) (map[str
 	desired := make(map[string]ManifestItem, len(plan.Entries))
 	logicalPaths := make(map[string]string, len(plan.Entries))
 	validator := newTargetValidator(r.config.AllowedSourceRoots)
+	targets, errs := make([]string, len(plan.Entries)), make([]error, len(plan.Entries))
+	folders := make(map[string][]int)
+	for i, entry := range plan.Entries {
+		if known, ok := trusted.Entries[entry.StableKey]; ok && known.LogicalPath == entry.LogicalPath && known.TargetPath == filepath.Clean(entry.TargetPath) {
+			targets[i] = known.TargetPath
+			continue
+		}
+		dir := filepath.Dir(entry.TargetPath)
+		folders[dir] = append(folders[dir], i)
+	}
+	dirs := sortedKeys(folders)
+	parallel(len(dirs), func(n int) {
+		for _, i := range folders[dirs[n]] {
+			targets[i], errs[i] = validator.validate(plan.Entries[i].TargetPath)
+		}
+	})
 	var failures []Failure
-	for _, entry := range plan.Entries {
+	for i, entry := range plan.Entries {
 		if entry.StableKey == "" || entry.LogicalPath == "" {
 			return nil, nil, errors.New("vfs: every plan entry requires a stable key and logical path")
 		}
@@ -340,13 +395,8 @@ func (r *Reconciler) validatePlan(plan topology.Plan, trusted Manifest) (map[str
 			return nil, nil, fmt.Errorf("%w: %q is used by %s and %s", ErrPathConflict, entry.LogicalPath, previousKey, entry.StableKey)
 		}
 		logicalPaths[entry.LogicalPath] = entry.StableKey
-		var target string
-		if known, ok := trusted.Entries[entry.StableKey]; ok && known.LogicalPath == entry.LogicalPath && known.TargetPath == filepath.Clean(entry.TargetPath) {
-			target = known.TargetPath
-		} else {
-			target, err = validator.validate(entry.TargetPath)
-		}
-		if err != nil {
+		target := targets[i]
+		if err := errs[i]; err != nil {
 			failures = append(failures, Failure{
 				LogicalPath: entry.LogicalPath,
 				TargetPath:  entry.TargetPath,
@@ -385,7 +435,9 @@ func (r *Reconciler) logicalPath(logical string) (string, error) {
 // resolving every file's full path again made a full reconcile take minutes.
 // Only each file itself is looked up, to catch one that is a symlink.
 type targetValidator struct {
-	roots    []string
+	roots []string
+	// mu guards the maps, but not what listed holds, which never changes.
+	mu       sync.Mutex
 	resolved map[string]resolution
 	// listed holds each folder's entries by name with their type bits, or
 	// nil for a folder that could not be read.
@@ -407,7 +459,9 @@ func newTargetValidator(roots []string) *targetValidator {
 func (v *targetValidator) fileType(path string) (fs.FileMode, bool) {
 	dir, name := filepath.Split(path)
 	dir = filepath.Clean(dir)
+	v.mu.Lock()
 	entries, known := v.listed[dir]
+	v.mu.Unlock()
 	if !known {
 		list, err := os.ReadDir(dir)
 		if err == nil {
@@ -416,7 +470,9 @@ func (v *targetValidator) fileType(path string) (fs.FileMode, bool) {
 				entries[entry.Name()] = entry.Type()
 			}
 		}
+		v.mu.Lock()
 		v.listed[dir] = entries
+		v.mu.Unlock()
 	}
 	if entries == nil {
 		// The folder cannot be listed, but the file may still be reachable.
@@ -431,11 +487,16 @@ func (v *targetValidator) fileType(path string) (fs.FileMode, bool) {
 }
 
 func (v *targetValidator) evalSymlinks(path string) (string, bool) {
-	if known, ok := v.resolved[path]; ok {
+	v.mu.Lock()
+	known, ok := v.resolved[path]
+	v.mu.Unlock()
+	if ok {
 		return known.path, known.ok
 	}
 	resolved, err := filepath.EvalSymlinks(path)
+	v.mu.Lock()
 	v.resolved[path] = resolution{path: resolved, ok: err == nil}
+	v.mu.Unlock()
 	return resolved, err == nil
 }
 
@@ -523,7 +584,7 @@ func (r *Reconciler) linkMatches(logical, target string) bool {
 	if err != nil {
 		return false
 	}
-	link, err := os.Readlink(linkPath)
+	link, err := readLink(linkPath)
 	if err != nil {
 		return false
 	}
@@ -543,6 +604,9 @@ func previousItem(item ManifestItem, owned bool) *ManifestItem {
 // verifiedDirs remembers the folders one reconcile has already created and
 // checked, so the links of a season do not each check the same folders again.
 type verifiedDirs map[string]struct{}
+
+// symlinkFile is os.Symlink, replaceable in tests.
+var symlinkFile = os.Symlink
 
 func (r *Reconciler) writeLink(item ManifestItem, previous *ManifestItem, dirs verifiedDirs) error {
 	linkPath, err := r.logicalPath(item.LogicalPath)
@@ -564,7 +628,7 @@ func (r *Reconciler) writeLink(item ManifestItem, previous *ManifestItem, dirs v
 	}
 	// A new link, the common case, needs no temporary name: creating a symlink
 	// is atomic and fails if anything is already there.
-	if err := os.Symlink(relativeTarget, linkPath); err == nil {
+	if err := symlinkFile(relativeTarget, linkPath); err == nil {
 		return nil
 	} else if !os.IsExist(err) {
 		return fmt.Errorf("vfs: create link %q: %w", item.LogicalPath, err)
@@ -642,7 +706,11 @@ const pruneDepth = 3
 // removed links from: Silo scans the folder of each removed link, and that
 // folder should still be there then. A later full reconcile removes them.
 func (r *Reconciler) pruneEmptyFolders(keep map[string]struct{}) {
-	pruneEmptyBelow(r.config.Root, pruneDepth, keep)
+	entries, err := os.ReadDir(r.config.Root)
+	if err != nil {
+		return
+	}
+	parallel(len(entries), func(i int) { pruneEmpty(r.config.Root, entries[i], pruneDepth, keep) })
 }
 
 func pruneEmptyBelow(dir string, depth int, keep map[string]struct{}) {
@@ -651,20 +719,24 @@ func pruneEmptyBelow(dir string, depth int, keep map[string]struct{}) {
 		return
 	}
 	for _, entry := range entries {
-		// entry.IsDir is false for a symlink, so no link is ever followed.
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-		child := filepath.Join(dir, entry.Name())
-		if _, kept := keep[child]; kept {
-			continue
-		}
-		if depth > 1 {
-			pruneEmptyBelow(child, depth-1, keep)
-		}
-		// Removing a folder that still holds something fails, which is the check.
-		_ = syscall.Rmdir(child)
+		pruneEmpty(dir, entry, depth, keep)
 	}
+}
+
+func pruneEmpty(dir string, entry fs.DirEntry, depth int, keep map[string]struct{}) {
+	// entry.IsDir is false for a symlink, so no link is ever followed.
+	if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		return
+	}
+	child := filepath.Join(dir, entry.Name())
+	if _, kept := keep[child]; kept {
+		return
+	}
+	if depth > 1 {
+		pruneEmptyBelow(child, depth-1, keep)
+	}
+	// Removing a folder that still holds something fails, which is the check.
+	_ = syscall.Rmdir(child)
 }
 
 func (r *Reconciler) ensureRoot(create bool) error {

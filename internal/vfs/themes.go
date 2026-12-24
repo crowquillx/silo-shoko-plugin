@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/crowquillx/silo-shoko-plugin/internal/topology"
 )
@@ -74,6 +76,9 @@ type themeState struct {
 	// Seen is each pair's VFS folder signature when it was last synced, so
 	// SyncChangedThemes can skip folders nothing was written into since.
 	Seen map[string]string `json:"seen,omitempty"`
+
+	// mu guards Files and Seen while pairs are synced at the same time.
+	mu sync.Mutex
 }
 
 // vfsFolderSignature changes when a file is added to, removed from or renamed
@@ -136,16 +141,43 @@ func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.T
 	current := make(map[string]struct{}, len(state.Pairs))
 	var changed []string
 	resolver := newTargetValidator(r.config.AllowedSourceRoots)
-	for _, pair := range state.Pairs {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
+	// Pairs of one show are synced in order, since two can have the same VFS
+	// folder. Those of different shows have no folder in common.
+	shows := make(map[string][]int)
+	for i, pair := range state.Pairs {
 		current[pair.VFSDir] = struct{}{}
 		if only != nil && !only[pair.VFSDir] {
 			continue
 		}
-		changed = append(changed, r.syncThemePair(pair, state, &result, resolver)...)
-		r.markSeen(state, pair)
+		show, _, _ := strings.Cut(pair.VFSDir, "/")
+		shows[show] = append(shows[show], i)
+	}
+	type outcome struct {
+		result  ThemeResult
+		changed []string
+		err     error
+	}
+	outcomes := make([]outcome, len(state.Pairs))
+	names := sortedKeys(shows)
+	parallel(len(names), func(n int) {
+		for _, i := range shows[names[n]] {
+			if outcomes[i].err = ctx.Err(); outcomes[i].err != nil {
+				return
+			}
+			outcomes[i].changed = r.syncThemePair(state.Pairs[i], state, &outcomes[i].result, resolver)
+			r.markSeen(state, state.Pairs[i])
+		}
+	})
+	for _, done := range outcomes {
+		result.Linked += done.result.Linked
+		result.WrittenBack += done.result.WrittenBack
+		result.Removed += done.result.Removed
+		result.Failures = append(result.Failures, done.result.Failures...)
+		changed = append(changed, done.changed...)
+		err = cmp.Or(err, done.err)
+	}
+	if err != nil {
+		return result, err
 	}
 	for dir := range state.Seen {
 		if _, kept := current[dir]; !kept {
@@ -154,7 +186,10 @@ func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.T
 	}
 	// A pair can disappear when a show folder is renamed. Themes this plugin
 	// placed there go with it; files written into the VFS stay.
-	for key, record := range state.Files {
+	var orphans []string
+	var records []themeRecord
+	for _, key := range sortedKeys(state.Files) {
+		record := state.Files[key]
 		if _, kept := current[record.VFSDir]; kept {
 			continue
 		}
@@ -166,11 +201,17 @@ func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.T
 		if err != nil {
 			continue
 		}
-		if info, err := os.Lstat(vfsPath); err == nil && info.Mode().IsRegular() && sameStat(info, record.VFSSize, record.VFSModified) {
-			if os.Remove(vfsPath) == nil {
-				result.Removed++
-				changed = append(changed, vfsPath)
-			}
+		orphans, records = append(orphans, vfsPath), append(records, record)
+	}
+	removed := make([]bool, len(orphans))
+	parallel(len(orphans), func(i int) {
+		info, err := os.Lstat(orphans[i])
+		removed[i] = err == nil && info.Mode().IsRegular() && sameStat(info, records[i].VFSSize, records[i].VFSModified) && os.Remove(orphans[i]) == nil
+	})
+	for i, vfsPath := range orphans {
+		if removed[i] {
+			result.Removed++
+			changed = append(changed, vfsPath)
 		}
 	}
 	if err := r.writeThemeState(state); err != nil {
@@ -184,10 +225,13 @@ func (r *Reconciler) markSeen(state *themeState, pair topology.ThemePair) {
 	if err != nil {
 		return
 	}
+	signature := vfsFolderSignature(vfsDir)
+	state.mu.Lock()
+	defer state.mu.Unlock()
 	if state.Seen == nil {
 		state.Seen = make(map[string]string)
 	}
-	state.Seen[pair.VFSDir] = vfsFolderSignature(vfsDir)
+	state.Seen[pair.VFSDir] = signature
 }
 
 // SyncChangedThemes syncs only the pairs whose VFS folder changed since they
@@ -258,7 +302,7 @@ func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, r
 		if err != nil || !sourceInfo.Mode().IsRegular() {
 			continue
 		}
-		record, recorded := state.Files[key]
+		record, recorded := state.file(key)
 		vfsInfo, present := inVFS[name]
 		delete(inVFS, name)
 		switch {
@@ -302,10 +346,12 @@ func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, r
 		vfsInfo := inVFS[name]
 		key := path.Join(pair.VFSDir, name)
 		vfsPath := filepath.Join(vfsDir, filepath.FromSlash(name))
-		if record, recorded := state.Files[key]; recorded {
+		if record, recorded := state.file(key); recorded {
 			// Removed from the media folder, which is reachable: remove the copy,
 			// unless the VFS file changed since, which makes it new.
+			state.mu.Lock()
 			delete(state.Files, key)
+			state.mu.Unlock()
 			if sameStat(vfsInfo, record.VFSSize, record.VFSModified) {
 				if err := os.Remove(vfsPath); err != nil {
 					fail(key, vfsPath, err)
@@ -573,7 +619,16 @@ func (r *Reconciler) recordTheme(state *themeState, key, vfsDir, sourcePath, ori
 	if info, err := os.Lstat(vfsPath); err == nil {
 		record.VFSSize, record.VFSModified = info.Size(), info.ModTime().UnixNano()
 	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
 	state.Files[key] = record
+}
+
+func (s *themeState) file(key string) (themeRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, ok := s.Files[key]
+	return record, ok
 }
 
 func sameStat(info fs.FileInfo, size, modified int64) bool {
