@@ -1,0 +1,558 @@
+package reconcile
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/rand"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
+	"github.com/crowquillx/silo-shoko-plugin/internal/topology"
+	"github.com/crowquillx/silo-shoko-plugin/internal/vfs"
+)
+
+// fill sets every field below value, so a field added to a Shoko type later is
+// covered too.
+func fill(value reflect.Value, rng *rand.Rand) {
+	switch value.Interface().(type) {
+	case time.Time:
+		value.Set(reflect.ValueOf(time.Unix(1_600_000_000+rng.Int63n(1e8), 123456700).UTC()))
+		return
+	case json.RawMessage:
+		value.Set(reflect.ValueOf(json.RawMessage(`{"episodes":[{"title":"x"}]}`)))
+		return
+	}
+	switch value.Kind() {
+	case reflect.Int, reflect.Int64:
+		value.SetInt(1 + rng.Int63n(1_000_000))
+	case reflect.Float64:
+		value.SetFloat(float64(1 + rng.Intn(9)))
+	case reflect.Bool:
+		value.SetBool(rng.Intn(2) == 0)
+	case reflect.String:
+		value.SetString(fmt.Sprintf("Text %d: with <markup> & “quotes”", rng.Intn(1000)))
+	case reflect.Pointer:
+		value.Set(reflect.New(value.Type().Elem()))
+		fill(value.Elem(), rng)
+	case reflect.Slice:
+		value.Set(reflect.MakeSlice(value.Type(), 1+rng.Intn(3), 3))
+		for i := range value.Len() {
+			fill(value.Index(i), rng)
+		}
+	case reflect.Struct:
+		for i := range value.NumField() {
+			fill(value.Field(i), rng)
+		}
+	default:
+		panic("fill: " + value.Type().String())
+	}
+}
+
+func pick[T any](rng *rand.Rand, values ...T) T { return values[rng.Intn(len(values))] }
+
+// variedState is a finished crawl of whole Shoko records, with the odd shapes
+// the planner handles: missing links, groups, metadata and episodes, several
+// locations, variations and files no AniDB entry is linked to.
+func variedState(rng *rand.Rand, fingerprint string) *crawlState {
+	const series, perSeries, files = 12, 8, 60
+	state := &crawlState{
+		Version: stateVersion, Fingerprint: fingerprint, Phase: phaseReady, FolderIDs: []int{1, 2},
+		ManagedFolders: map[int]shoko.ManagedFolder{1: {ID: 1, Name: "a", Path: "/a"}, 2: {ID: 2, Name: "b", Path: "/b"}},
+		NextFilePage:   map[int]int{1: 0, 2: 0}, FolderFiles: map[int]int{1: files},
+		SeriesDone: map[int]bool{}, Series: map[int]shoko.Series{}, GroupDone: map[int]bool{}, Groups: map[int]shoko.Group{},
+		GroupSeries: map[int][]int{}, EpisodeDone: map[int]bool{}, Episodes: map[int]shoko.Episode{},
+	}
+	for id := 1; id <= series; id++ {
+		var entry shoko.Series
+		fill(reflect.ValueOf(&entry).Elem(), rng)
+		group := 1 + rng.Intn(6)
+		entry.IDs.ID, entry.IDs.ParentGroup = id, group
+		entry.AniDB.AirDate = pick(rng, "2004-10-05", "2019-01-01", "1999", "", "2021-07-20")
+		entry.AniDB.Type = pick(rng, "TV", "Movie", "OVA")
+		entry.AniDB.Titles[0].Type = pick(rng, "Main", "MAIN", "Official")
+		if rng.Intn(6) == 0 {
+			entry.AniDB = nil
+		}
+		state.SeriesIDs = append(state.SeriesIDs, id)
+		state.SeriesDone[id] = true
+		if rng.Intn(10) > 0 {
+			state.Series[id] = entry
+		}
+		state.GroupSeries[group] = append(state.GroupSeries[group], id)
+		if _, ok := state.Groups[group]; !ok && rng.Intn(6) > 0 {
+			var entry shoko.Group
+			fill(reflect.ValueOf(&entry).Elem(), rng)
+			entry.IDs.ID, entry.IDs.MainSeries = group, pick(rng, 0, id, 999)
+			state.Groups[group], state.GroupDone[group] = entry, true
+			state.GroupIDs = append(state.GroupIDs, group)
+		}
+	}
+	for id := 1; id <= series*perSeries; id++ {
+		var entry shoko.Episode
+		fill(reflect.ValueOf(&entry).Elem(), rng)
+		entry.IDs.ID, entry.IDs.ParentSeries, entry.IDs.AniDB = id, (id-1)/perSeries+1, pick(rng, 0, 5000+id)
+		entry.AniDB.ID, entry.AniDB.EpisodeNumber = 5000+id, rng.Intn(5)
+		entry.AniDB.Type = pick(rng, "Normal", "Episode", "Special", "Credits", "Trailer", "Parody", "Other")
+		if rng.Intn(10) == 0 {
+			entry.AniDB = nil
+		}
+		if rng.Intn(10) > 0 {
+			state.Episodes[id], state.EpisodeDone[id] = entry, true
+		}
+	}
+	for id := 1; id <= files; id++ {
+		var file shoko.File
+		fill(reflect.ValueOf(&file).Elem(), rng)
+		file.ID, file.IsIgnored = id, rng.Intn(12) == 0
+		for i := range file.Locations {
+			location := &file.Locations[i]
+			location.ManagedFolderID = 1 + rng.Intn(3)
+			location.PrimaryID = pick(rng, 0, location.ID)
+			location.RelativePath = pick(rng, "", "/", "../") + fmt.Sprintf("Show %d/ep %d.mkv", id%7, id)
+		}
+		if rng.Intn(6) == 0 {
+			file.SeriesIDs = nil
+			file.MetadataCrossReferences[0].IDs[0] = "tmdb://episode/1"
+		} else {
+			file.MetadataCrossReferences = nil
+		}
+		for i := range file.SeriesIDs {
+			reference := &file.SeriesIDs[i]
+			parent := 1 + rng.Intn(series)
+			*reference.SeriesID.ID = parent
+			if rng.Intn(6) == 0 {
+				reference.SeriesID.ID = nil
+			}
+			for j := range reference.EpisodeIDs {
+				episode := (parent-1)*perSeries + 1 + rng.Intn(perSeries)
+				*reference.EpisodeIDs[j].ID, reference.EpisodeIDs[j].AniDB = episode, 5000+episode
+				if rng.Intn(4) == 0 {
+					reference.EpisodeIDs[j].ID = nil
+				}
+			}
+		}
+		state.Files = append(state.Files, file)
+	}
+	return state
+}
+
+func planOf(t *testing.T, state *crawlState) topology.Plan {
+	t.Helper()
+	plan, err := topology.Build(stateSnapshot(state), topology.Policy{Mode: topology.ModeAniDB, VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/a", 2: "/media/b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+// readWhole reads a state file as it is, without dropping anything.
+func readWhole(t *testing.T, path string) *crawlState {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state crawlState
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	return &state
+}
+
+// The stored part of the library gives the same plan as all of it, over many
+// random libraries, and reading it back and storing it again changes nothing.
+func TestStoredStateGivesTheSamePlan(t *testing.T) {
+	path := t.TempDir() + "/state.json"
+	entries, diagnostics := 0, make(map[string]int)
+	for seed := range int64(60) {
+		whole := variedState(rand.New(rand.NewSource(seed)), "f")
+		want := planOf(t, whole)
+		entries += len(want.Entries)
+		for _, diagnostic := range want.Diagnostics {
+			diagnostics[strings.Fields(diagnostic.Message)[0]]++
+		}
+		if err := saveState(path, whole); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := loadState(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := planOf(t, loaded); !reflect.DeepEqual(got, want) {
+			t.Fatalf("seed %d: the stored plan differs\n got %#v\nwant %#v", seed, got, want)
+		}
+		if err := saveState(path, loaded); err != nil {
+			t.Fatal(err)
+		}
+		again, err := loadState(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded.UpdatedAt, again.UpdatedAt = time.Time{}, time.Time{}
+		if !reflect.DeepEqual(loaded, again) {
+			t.Fatalf("seed %d: saving and loading the state again changed it", seed)
+		}
+	}
+	if entries < 1500 || len(diagnostics) < 5 {
+		t.Fatalf("the libraries are not varied enough: %d entries, diagnostics %v", entries, diagnostics)
+	}
+}
+
+// decodeState reads the top-level fields it does not store entry by entry as
+// before, and refuses a file that was cut short or has something after it.
+func TestDecodeStateReadsEveryFieldAndNoBrokenFile(t *testing.T) {
+	data, err := os.ReadFile("testdata/state-0.9.2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.TrimSpace(string(data))
+	got, err := decodeState(strings.NewReader(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want crawlState
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(planOf(t, got), planOf(t, &want)) {
+		t.Fatal("the plan of a state 0.9.2 wrote changed")
+	}
+	if len(got.Files) != 2 || len(got.Series) != 1 || len(got.Groups) != 1 || len(got.Episodes) != 4 {
+		t.Fatalf("read %d files, %d series, %d groups, %d episodes", len(got.Files), len(got.Series), len(got.Groups), len(got.Episodes))
+	}
+	got.Files, got.Series, got.Groups, got.Episodes = want.Files, want.Series, want.Groups, want.Episodes
+	if !reflect.DeepEqual(got, &want) {
+		t.Fatalf("read %#v, want %#v", got, want)
+	}
+	for size := 0; size < len(text); size += 1 + len(text)/997 {
+		if _, err := decodeState(strings.NewReader(text[:size])); err == nil {
+			t.Fatalf("read the first %d of %d bytes without an error", size, len(text))
+		}
+	}
+	for _, broken := range []string{text + "{}", "[]", `{"files":{}}`, `{"episodes":[]}`, `{"episodes":{"x":{}}}`} {
+		if _, err := decodeState(strings.NewReader(broken)); err == nil {
+			t.Fatalf("read %.40q without an error", broken)
+		}
+	}
+	if _, err := decodeState(strings.NewReader(`{"version":3,"files":null,"series":null}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Nothing but what is stored ends up in the state, whichever way it was read
+// from Shoko. A record that is put in the state whole makes it grow with
+// Shoko's metadata again.
+func TestStateFilesHoldOnlyStoredFields(t *testing.T) {
+	fake := &fakeShoko{
+		files: map[int]fakeFile{9: {path: "a.mkv", series: 7, episode: 42}, 10: {path: "b.mkv", series: 8, episode: 43}},
+		// Series 8 is in no group, and the lists leave episode 43 out, so each
+		// is read by itself.
+		seriesGroup:      map[int]int{7: 3, 8: 0},
+		episodes:         map[int][2]int{42: {7, 1}, 43: {8, 1}},
+		unlistedEpisodes: map[int]bool{43: true},
+		padding:          strings.Repeat("unread ", 2000),
+	}
+	engine, root := newSweepEngine(t, fake)
+	ctx := context.Background()
+	check := func(step string) {
+		t.Helper()
+		info, err := os.Stat(vfs.SnapshotPath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if limit := int64(2000 + 500*len(fake.files)); info.Size() > limit {
+			t.Errorf("after %s the snapshot of %d files has %d bytes, want at most %d", step, len(fake.files), info.Size(), limit)
+		}
+		loaded, err := loadState(vfs.SnapshotPath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if whole := readWhole(t, vfs.SnapshotPath(root)); !reflect.DeepEqual(whole, loaded) {
+			t.Errorf("after %s the snapshot holds more than it needs", step)
+		}
+	}
+	if _, err := engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	check("a crawl")
+	fake.update(func() {
+		fake.files[11] = fakeFile{path: "c.mkv", series: 6, episode: 44}
+		fake.episodes[44] = [2]int{6, 2}
+		fake.seriesGroup[6] = 4
+	})
+	if _, err := engine.Apply(ctx, Changes{Files: []int{11}, Series: []int{7, 8}, Groups: []int{3}}); err != nil {
+		t.Fatal(err)
+	}
+	check("an apply")
+	fake.update(func() {
+		// Again an episode read by itself, and a file the list skips.
+		fake.files[12] = fakeFile{path: "d.mkv", series: 6, episode: 45}
+		fake.episodes[45] = [2]int{6, 3}
+		fake.unlistedEpisodes[45] = true
+		fake.unlisted = map[int]bool{10: true}
+	})
+	if _, err := engine.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/Episode/43", "/Episode/45", "/File/10"} {
+		if fake.count(path) == 0 {
+			t.Fatalf("%s was not read", path)
+		}
+	}
+	check("a sweep")
+}
+
+// A sweep compares files with what the snapshot stores. It reads no series
+// again when nothing changed, even when 0.9.2 wrote the snapshot, but does when
+// the file was updated or only the TMDB link of its episode changed.
+func TestSweepComparesFilesAsStored(t *testing.T) {
+	fake := &fakeShoko{
+		files:       map[int]fakeFile{9: {path: "a.mkv", series: 7, episode: 42}},
+		seriesGroup: map[int]int{7: 3},
+		episodes:    map[int][2]int{42: {7, 1}},
+		padding:     "unread",
+	}
+	engine, root := newSweepEngine(t, fake)
+	ctx := context.Background()
+	if _, err := engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	reads := func() int { return fake.count("/Series/7") }
+
+	// Put the whole file back in the snapshot, as 0.9.2 stored it.
+	path := vfs.SnapshotPath(root)
+	whole := readWhole(t, path)
+	file, err := engine.client.File(ctx, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.SeriesIDs[0].EpisodeIDs[0].ED2K == "" || file.Locations[0].AbsolutePath == "" {
+		t.Fatal("the fake sent no unread fields")
+	}
+	whole.Files = []shoko.File{file}
+	data, err := json.Marshal(whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := reads()
+	if _, err := engine.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads(); got != before {
+		t.Fatalf("a sweep with nothing to find read the series %d times", got-before)
+	}
+	fake.update(func() { fake.episodeTMDB = map[int]int{42: 77} })
+	if _, err := engine.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads(); got != before+1 {
+		t.Fatalf("a sweep after a new TMDB link read the series %d times, want 1", got-before)
+	}
+	snapshot, err := engine.SnapshotData(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Episodes[42].IDs.TMDB.Episode; len(got) != 1 || got[0] != 77 {
+		t.Fatalf("the snapshot has TMDB episodes %v, want 77", got)
+	}
+	fake.update(func() { fake.updated = "2026-12-24T01:02:03.4567Z" })
+	if _, err := engine.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads(); got != before+2 {
+		t.Fatalf("a sweep after the file was updated read the series %d times, want 1", got-before-1)
+	}
+}
+
+// oversizedState writes a state as 0.9.2 did, of more than the 256 MiB it
+// could read back, in phase.
+func oversizedState(t *testing.T, path, fingerprint string, at phase) {
+	t.Helper()
+	data, err := os.ReadFile("testdata/state-0.9.2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(string(data), "FINGERPRINT", fingerprint, 1)
+	text = strings.Replace(text, `"phase": "ready"`, fmt.Sprintf(`"phase": %q`, at), 1)
+	head, tail, found := strings.Cut(text, `"episodes": {`)
+	if !found {
+		t.Fatal("the fixture has no episodes")
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := io.WriteString(file, head+`"episodes": {`); err != nil {
+		t.Fatal(err)
+	}
+	description := strings.Repeat("Long description. ", 1<<20/18)
+	for id := range 270 {
+		if _, err := fmt.Fprintf(file, `"%d":{"ids":{"id":%d,"parentSeries":1},"description":"%s"},`, 1000+id, 1000+id, description); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := io.WriteString(file, tail); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := file.Stat(); err != nil || info.Size() < 256<<20 {
+		t.Fatalf("the state has %d bytes (%v), want over 256 MiB", info.Size(), err)
+	}
+}
+
+// Versions up to 0.9.2 wrote states they refused to read. Both a crawl and a
+// snapshot left that way work again, without reading from Shoko what they hold.
+func TestOversizedStateOfAnOlderVersionIsUsed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes 540 MB")
+	}
+	ctx := context.Background()
+	t.Run("crawl", func(t *testing.T) {
+		fake := &fakeShoko{}
+		engine, root := newSweepEngine(t, fake)
+		if err := engine.reconciler.EnsureRoot(); err != nil {
+			t.Fatal(err)
+		}
+		oversizedState(t, vfs.CrawlStatePath(root), engine.fingerprint, phaseGroups)
+		outcome, err := engine.Step(ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !outcome.Complete || len(outcome.Plan.Entries) != 2 {
+			t.Fatalf("complete = %v with %d entries, want the 2 files linked", outcome.Complete, len(outcome.Plan.Entries))
+		}
+		if len(fake.requests) != 0 {
+			t.Fatalf("the resumed crawl read %v again", fake.requests)
+		}
+		if info, err := os.Stat(vfs.SnapshotPath(root)); err != nil || info.Size() > 100_000 {
+			t.Fatalf("the snapshot has %d bytes (%v), want only what is needed", info.Size(), err)
+		}
+	})
+	t.Run("snapshot", func(t *testing.T) {
+		fake := &fakeShoko{seriesGroup: map[int]int{1: 1}}
+		engine, root := newSweepEngine(t, fake)
+		if err := engine.reconciler.EnsureRoot(); err != nil {
+			t.Fatal(err)
+		}
+		oversizedState(t, vfs.SnapshotPath(root), engine.fingerprint, phaseReady)
+		view, err := engine.View()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(view.Plan.Entries) != 2 {
+			t.Fatalf("the view has %d entries, want 2", len(view.Plan.Entries))
+		}
+		if _, err := engine.Apply(ctx, Changes{Groups: []int{1}}); err != nil {
+			t.Fatal(err)
+		}
+		if fake.count("/ManagedFolder") != 0 {
+			t.Fatal("applying a change crawled the library")
+		}
+		if info, err := os.Stat(vfs.SnapshotPath(root)); err != nil || info.Size() > 100_000 {
+			t.Fatalf("the snapshot has %d bytes (%v), want only what is needed", info.Size(), err)
+		}
+	})
+}
+
+// A step that only has time to read a large state an older version left still
+// leaves a small one, so the next step gets further.
+func TestStepThatOnlyReadsAnOldStateShrinksIt(t *testing.T) {
+	engine, root := newSweepEngine(t, &fakeShoko{})
+	if err := engine.reconciler.EnsureRoot(); err != nil {
+		t.Fatal(err)
+	}
+	path := vfs.CrawlStatePath(root)
+	state := variedState(rand.New(rand.NewSource(1)), engine.fingerprint)
+	state.Phase = phaseReady // too short a budget to commit in, whatever is read
+	state.Files[0].SeriesIDs[0].EpisodeIDs[0].ED2K = strings.Repeat("x", 8<<20)
+	if err := saveState(path, state); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		outcome, err := engine.Step(context.Background(), 5*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outcome.Complete {
+			t.Fatal("the step committed; its budget should be too short")
+		}
+		if info, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		} else if info.Size() < 1<<20 {
+			return
+		}
+	}
+	t.Fatal("the state never shrank")
+}
+
+// A crawl that is stopped anywhere, by a new process each time, reads nothing
+// twice that was saved, and a save that was cut short does not touch the last
+// one.
+func TestCrawlResumesInANewProcess(t *testing.T) {
+	old := stateSaveInterval
+	stateSaveInterval = 0
+	t.Cleanup(func() { stateSaveInterval = old })
+	fake := &fakeShoko{files: map[int]fakeFile{}, seriesGroup: map[int]int{}, episodes: map[int][2]int{}, unlistedEpisodes: map[int]bool{}, padding: "unread"}
+	for id := 1; id <= 40; id++ {
+		fake.files[id] = fakeFile{path: fmt.Sprintf("%d.mkv", id), series: 1 + id%20, episode: 100 + id}
+		fake.episodes[100+id] = [2]int{1 + id%20, 1 + id/20}
+		fake.seriesGroup[1+id%20] = 1 + id%10
+		fake.unlistedEpisodes[100+id] = id%2 == 0
+	}
+	engine, root := newSweepEngine(t, fake)
+	var stop context.CancelFunc
+	left := 0 // requests until the process is stopped
+	fake.onRequest = func() {
+		if left--; left == 0 {
+			stop()
+		}
+	}
+	phases := make(map[string]bool)
+	for attempt := 0; ; attempt++ {
+		if attempt == 200 {
+			t.Fatal("the crawl never finished")
+		}
+		next, err := New(Config{Client: engine.client, Reconciler: engine.reconciler, ManagedFolderMap: engine.managedFolderMap})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ctx context.Context
+		ctx, stop = context.WithCancel(context.Background())
+		fake.update(func() { left = 5 + attempt })
+		outcome, _ := next.Step(ctx, 0)
+		stop()
+		if outcome.Complete {
+			if len(outcome.Plan.Entries) != 40 {
+				t.Fatalf("the crawl linked %d files, want 40", len(outcome.Plan.Entries))
+			}
+			break
+		}
+		state, err := loadState(vfs.CrawlStatePath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		phases[string(state.Phase)] = true
+		// What a process killed while saving leaves behind.
+		if err := os.WriteFile(fmt.Sprintf("%s/.shokoanime-crawl-state-%d", root, attempt), []byte(`{"version":3,"files":[{"id":`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(phases) < 3 {
+		t.Fatalf("the crawl was only stopped in %v", phases)
+	}
+	if got := len(vfsLinks(t, root)); got != 40 {
+		t.Fatalf("the VFS has %d links, want 40", got)
+	}
+	if got := fake.count("/ManagedFolder/1/File"); got != 1 {
+		t.Fatalf("the file list was read %d times", got)
+	}
+}

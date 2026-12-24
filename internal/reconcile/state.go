@@ -1,22 +1,20 @@
 package reconcile
 
 import (
-	"bytes"
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 )
 
-const (
-	stateVersion  = 3
-	maxStateBytes = 256 << 20
-)
+const stateVersion = 3
 
 var errStaleState = errors.New("reconcile: stale crawl state")
 
@@ -104,15 +102,8 @@ func readState(path string, info os.FileInfo) (*crawlState, error) {
 		return nil, fmt.Errorf("reconcile: open crawl state: %w", err)
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxStateBytes+1))
+	state, err := decodeState(file)
 	if err != nil {
-		return nil, fmt.Errorf("reconcile: read crawl state: %w", err)
-	}
-	if len(data) > maxStateBytes {
-		return nil, errors.New("reconcile: crawl state exceeds 256 MiB")
-	}
-	var state crawlState
-	if err := json.Unmarshal(bytes.TrimSpace(data), &state); err != nil {
 		return nil, fmt.Errorf("reconcile: decode crawl state: %w", err)
 	}
 	if state.Version != stateVersion {
@@ -145,7 +136,103 @@ func readState(path string, info os.FileInfo) (*crawlState, error) {
 	if state.Episodes == nil {
 		state.Episodes = make(map[int]shoko.Episode)
 	}
-	return &state, nil
+	return state, nil
+}
+
+// decodeState reads a crawl state one entry at a time and keeps of each what a
+// new state would. So reading takes about the memory the state itself does,
+// whatever the size of the file, and there is no size saveState can write that
+// cannot be read back. Versions up to 0.9.2 stored every entry whole, in files
+// several times the size, and refused to read more than 256 MiB of them.
+func decodeState(reader io.Reader) (*crawlState, error) {
+	decoder := json.NewDecoder(bufio.NewReaderSize(reader, 1<<20))
+	state := &crawlState{}
+	err := decodeObject(decoder, func(key string) error {
+		switch key {
+		case "files":
+			return decodeFiles(decoder, state)
+		case "series":
+			return decodeEntries(decoder, &state.Series, storedSeries)
+		case "groups":
+			return decodeEntries(decoder, &state.Groups, storedGroup)
+		case "episodes":
+			return decodeEntries(decoder, &state.Episodes, storedEpisode)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		field, err := json.Marshal(map[string]json.RawMessage{key: value})
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(field, state)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("data after the state")
+	}
+	return state, nil
+}
+
+// decodeObject calls value for each key of the JSON object that comes next, to
+// decode the key's value. It accepts null as an empty object.
+func decodeObject(decoder *json.Decoder, value func(key string) error) error {
+	return decodeUntil(decoder, '{', func() error {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		return value(token.(string)) // an object's keys are always strings
+	})
+}
+
+func decodeEntries[T any](decoder *json.Decoder, entries *map[int]T, stored func(T) T) error {
+	*entries = make(map[int]T)
+	return decodeObject(decoder, func(key string) error {
+		id, err := strconv.Atoi(key)
+		if err != nil {
+			return err
+		}
+		var entry T
+		if err := decoder.Decode(&entry); err != nil {
+			return err
+		}
+		(*entries)[id] = stored(entry)
+		return nil
+	})
+}
+
+func decodeFiles(decoder *json.Decoder, state *crawlState) error {
+	return decodeUntil(decoder, '[', func() error {
+		var file shoko.File
+		if err := decoder.Decode(&file); err != nil {
+			return err
+		}
+		state.Files = append(state.Files, storedFile(file))
+		return nil
+	})
+}
+
+// decodeUntil calls next until the JSON object or list that opens with open
+// ends.
+func decodeUntil(decoder *json.Decoder, open json.Delim, next func() error) error {
+	token, err := decoder.Token()
+	if err != nil || token == nil {
+		return err
+	}
+	if token != open {
+		return fmt.Errorf("found %v, want %v", token, open)
+	}
+	for decoder.More() {
+		if err := next(); err != nil {
+			return err
+		}
+	}
+	_, err = decoder.Token()
+	return err
 }
 
 func saveState(path string, state *crawlState) error {
@@ -154,10 +241,6 @@ func saveState(path string, state *crawlState) error {
 	}
 	state.Version = stateVersion
 	state.UpdatedAt = time.Now().UTC()
-	data, err := json.Marshal(state)
-	if err != nil {
-		return fmt.Errorf("reconcile: encode crawl state: %w", err)
-	}
 	directory := filepath.Dir(path)
 	tmpFile, err := os.CreateTemp(directory, ".shokoanime-crawl-state-*")
 	if err != nil {
@@ -169,7 +252,7 @@ func saveState(path string, state *crawlState) error {
 		_ = tmpFile.Close()
 		return fmt.Errorf("reconcile: protect crawl state: %w", err)
 	}
-	if _, err := tmpFile.Write(append(data, '\n')); err != nil {
+	if err := json.NewEncoder(tmpFile).Encode(state); err != nil {
 		_ = tmpFile.Close()
 		return fmt.Errorf("reconcile: write crawl state: %w", err)
 	}

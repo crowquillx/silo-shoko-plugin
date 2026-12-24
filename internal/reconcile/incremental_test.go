@@ -51,6 +51,17 @@ type fakeShoko struct {
 	// apiOff answers every request as daily Shoko does while its APIv3 is
 	// turned off: 404 with an empty body, as the routes are not served.
 	apiOff bool
+	// padding, if set, is sent in fields the state does not store.
+	padding string
+	// unlistedEpisodes are left out of their series' episode list, as hidden
+	// episodes are.
+	unlistedEpisodes map[int]bool
+	// episodeTMDB maps an episode ID to its TMDB episode.
+	episodeTMDB map[int]int
+	// updated is when Shoko last updated its files, unless empty.
+	updated string
+	// onRequest, if set, runs for each request with the library locked.
+	onRequest func()
 }
 
 type fakeFile struct {
@@ -77,6 +88,9 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v3")
 	f.requests[path]++
+	if f.onRequest != nil {
+		f.onRequest()
+	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	id := 0
 	if len(parts) > 1 {
@@ -128,7 +142,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 	case parts[0] == "Series" && len(parts) == 3 && parts[2] == "Episode":
 		list := make([]any, 0)
 		for _, episodeID := range sortedKeys(f.episodes) {
-			if f.episodes[episodeID][0] == id {
+			if f.episodes[episodeID][0] == id && !f.unlistedEpisodes[episodeID] {
 				list = append(list, f.episodeJSON(episodeID))
 			}
 		}
@@ -164,36 +178,65 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			name = fmt.Sprintf("Group %d", id)
 		}
-		write(map[string]any{"IDs": map[string]any{"ID": id}, "Name": name})
+		write(f.padded(map[string]any{"IDs": map[string]any{"ID": id}, "Name": name}, "description", "sortName"))
 	default:
 		http.NotFound(w, r)
 	}
 }
 
+// padded sets the named fields of value to the padding, if there is any.
+func (f *fakeShoko) padded(value map[string]any, fields ...string) map[string]any {
+	if f.padding != "" {
+		for _, field := range fields {
+			value[field] = f.padding
+		}
+	}
+	return value
+}
+
+// tmdb is an episode's TMDB links.
+func (f *fakeShoko) tmdb(episode int) map[string]any {
+	if id := f.episodeTMDB[episode]; id != 0 {
+		return map[string]any{"episode": []int{id}}
+	}
+	return map[string]any{"episode": []int{}}
+}
+
 func (f *fakeShoko) fileJSON(id int) any {
 	file := f.files[id]
+	updated := f.updated
+	if updated == "" {
+		updated = "2026-01-01T00:00:00Z"
+	}
 	return map[string]any{
+		"updated":   updated,
 		"id":        id,
-		"locations": []any{map[string]any{"managedFolderId": 1, "relativePath": file.path, "isAccessible": true}},
-		"seriesIds": []any{map[string]any{"seriesId": map[string]any{"id": file.series}, "episodeIds": []any{map[string]any{"id": file.episode}}}},
+		"locations": []any{f.padded(map[string]any{"managedFolderId": 1, "relativePath": file.path, "isAccessible": true}, "absolutePath")},
+		"seriesIds": []any{map[string]any{
+			"seriesId":   map[string]any{"id": file.series},
+			"episodeIds": []any{f.padded(map[string]any{"id": file.episode, "tmdb": f.tmdb(file.episode)}, "ed2k", "source")},
+		}},
 	}
 }
 
 func (f *fakeShoko) seriesJSON(id, group int) any {
 	return map[string]any{
-		"ids":   map[string]any{"id": id, "parentGroup": group},
-		"name":  fmt.Sprintf("Series %d", id),
-		"aniDB": map[string]any{"type": "TV", "airDate": "2020-01-01"},
+		"ids":  map[string]any{"id": id, "parentGroup": group},
+		"name": fmt.Sprintf("Series %d", id),
+		"aniDB": f.padded(map[string]any{
+			"type": "TV", "airDate": "2020-01-01",
+			"titles": []any{map[string]any{"type": "Synonym", "name": f.padding}},
+		}, "endDate"),
 	}
 }
 
 func (f *fakeShoko) episodeJSON(id int) any {
 	episode := f.episodes[id]
-	return map[string]any{
-		"ids":   map[string]any{"id": id, "parentSeries": episode[0]},
+	return f.padded(map[string]any{
+		"ids":   map[string]any{"id": id, "parentSeries": episode[0], "tmdb": f.tmdb(id)},
 		"name":  fmt.Sprintf("Episode %d", id),
-		"aniDB": map[string]any{"type": "Normal", "episodeNumber": episode[1]},
-	}
+		"aniDB": f.padded(map[string]any{"type": "Normal", "episodeNumber": episode[1]}, "title"),
+	}, "description")
 }
 
 func (f *fakeShoko) update(fn func()) {
