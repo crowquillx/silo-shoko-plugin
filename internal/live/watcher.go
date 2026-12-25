@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -63,11 +64,43 @@ const (
 	defaultRetry    = 15 * time.Second
 	defaultMaxRetry = 5 * time.Minute
 	minBackoff      = 2 * time.Second
-	maxBackoff      = 2 * time.Minute
+	// maxDialBackoff is the longest wait after an attempt that could not
+	// connect, as while Shoko restarts. An attempt is one small request, and
+	// changes reach Silo only once one succeeds.
+	maxDialBackoff = 10 * time.Second
+	// maxBackoff is the longest wait after a connection that opened and then
+	// dropped. Each of those makes the plugin catch up, which costs far more
+	// than an attempt.
+	maxBackoff = 2 * time.Minute
 	// stableAfter is how long a connection must last for the next failure
 	// to start backing off from the beginning again.
 	stableAfter = time.Minute
 )
+
+// backoff decides how long to wait before connecting again. The zero value is
+// ready to use.
+type backoff struct {
+	// dial and drop are the next waits after an attempt that could not
+	// connect and after a connection that dropped.
+	dial, drop time.Duration
+}
+
+// after returns the wait after an attempt that ended. lasted is how long its
+// connection was open, and opened is false if there was none.
+func (b *backoff) after(opened bool, lasted time.Duration) time.Duration {
+	if !opened {
+		wait := max(b.dial, minBackoff)
+		b.dial = min(2*wait, maxDialBackoff)
+		return wait
+	}
+	b.dial = 0
+	if lasted > stableAfter {
+		b.drop = 0
+	}
+	wait := max(b.drop, minBackoff)
+	b.drop = min(2*wait, maxBackoff)
+	return wait
+}
 
 // Watcher keeps a connection to Shoko's event hub open and hands debounced
 // batches of work to a Handler.
@@ -130,27 +163,31 @@ func (w *Watcher) Run(ctx context.Context) {
 	}()
 	defer wg.Wait()
 
-	backoff := minBackoff
+	var next backoff
+	var logged string
 	everConnected := false
 	for ctx.Err() == nil {
-		started := time.Now()
-		err := w.listen(ctx, everConnected, func() { everConnected = true })
+		var openedAt time.Time
+		err := w.listen(ctx, everConnected, func() { everConnected, openedAt = true, time.Now() })
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(started) > stableAfter {
-			backoff = minBackoff
+		opened := !openedAt.IsZero()
+		wait := next.after(opened, time.Since(openedAt))
+		// While Shoko is off the same failure repeats every few seconds: it is
+		// logged once.
+		if line := fmt.Sprintf("shokoanime: Shoko event connection lost, retrying in %s: %v", wait, err); opened || line != logged {
+			w.config.Logf("%s", line)
+			logged = line
 		}
-		w.config.Logf("shokoanime: Shoko event connection lost, retrying in %s: %v", backoff, err)
 		if w.config.OnDisconnect != nil {
 			w.config.OnDisconnect(err)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		}
-		backoff = min(backoff*2, maxBackoff)
 	}
 }
 
