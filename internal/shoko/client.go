@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,7 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"golang.org/x/net/http2"
 )
 
 const (
@@ -27,7 +31,28 @@ const (
 	// /ImportFolder. The two routes return the same shape.
 	managedFolderRoute = "/ManagedFolder"
 	importFolderRoute  = "/ImportFolder"
+
+	// maxRetries is how often a read whose connection dropped is sent again,
+	// and retryDelay the wait before the first retry, which then doubles.
+	maxRetries = 2
+	retryDelay = 100 * time.Millisecond
 )
+
+// retryWindow is how long after a read first started it may still be sent
+// again, so that a server that answers slowly and then drops the connection
+// does not multiply the caller's wait.
+var retryWindow = 5 * time.Second
+
+// transport is Go's default transport, except that it keeps a connection for
+// every worker of a crawl, and some for the metadata requests beside it. Go
+// keeps two per host, so most of a crawl's requests had to connect again. All
+// clients share it: they are replaced when the settings change, and made for
+// each watch-sync call, and one of their own would leave connections behind.
+var transport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConnsPerHost = 2 * defaultConcurrency
+	return t
+}()
 
 // HTTPError reports a non-2xx response from Shoko. Detail is already redacted.
 type HTTPError struct {
@@ -101,7 +126,7 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 45 * time.Second}
+		cfg.HTTPClient = &http.Client{Timeout: 45 * time.Second, Transport: transport}
 	}
 	return &Client{httpClient: cfg.HTTPClient, baseURL: u, apiKey: strings.TrimSpace(cfg.APIKey), concurrency: defaultConcurrency}, nil
 }
@@ -127,22 +152,54 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, dst
 }
 
 // fetch sends an authenticated GET to target and decodes the JSON response.
-// endpoint names the request in errors.
+// endpoint names the request in errors. A read whose connection drops is sent
+// again, all within the HTTP client's timeout for one request.
 func (c *Client) fetch(ctx context.Context, target, endpoint string, dst any) error {
-	return c.do(ctx, http.MethodGet, target, endpoint, dst)
+	start := time.Now()
+	httpClient := *c.httpClient
+	for retry := 0; ; retry++ {
+		err := c.do(ctx, &httpClient, http.MethodGet, target, endpoint, dst)
+		if retry == maxRetries || !connectionDropped(err) || time.Since(start) > retryWindow {
+			return err
+		}
+		// Between half and one and a half times the delay, so requests that
+		// lost the same connection do not all come back at once.
+		delay := retryDelay << retry
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay/2 + rand.N(delay)):
+		}
+		if c.httpClient.Timeout > 0 {
+			httpClient.Timeout = c.httpClient.Timeout - time.Since(start)
+			if httpClient.Timeout <= 0 {
+				return err
+			}
+		}
+	}
+}
+
+// connectionDropped reports whether err is a connection that closed before the
+// whole reply arrived. A refused connection, as when Shoko is off, and a
+// timeout are not: sending the request again would only delay the error.
+func connectionDropped(err error) bool {
+	var stream http2.StreamError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.As(err, &stream)
 }
 
 // do sends an authenticated request with no body to target and decodes the
 // JSON response into dst, if dst is not nil. endpoint names the request in
 // errors.
-func (c *Client) do(ctx context.Context, method, target, endpoint string, dst any) error {
+func (c *Client) do(ctx context.Context, httpClient *http.Client, method, target, endpoint string, dst any) error {
 	request, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		return fmt.Errorf("shoko: create request: %w", err)
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("apikey", c.apiKey)
-	response, err := c.httpClient.Do(request)
+	response, err := httpClient.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -231,7 +288,7 @@ func (c *Client) MarkEpisodeWatched(ctx context.Context, episodeID int) error {
 		return fmt.Errorf("shoko: invalid episode ID %d", episodeID)
 	}
 	endpoint := "/Episode/" + strconv.Itoa(episodeID) + "/Watched/true"
-	return c.do(ctx, http.MethodPost, c.resolve(endpoint, nil), endpoint, nil)
+	return c.do(ctx, c.httpClient, http.MethodPost, c.resolve(endpoint, nil), endpoint, nil)
 }
 
 // EpisodeWatched reports whether the API key's user has watched an episode.

@@ -1,0 +1,834 @@
+{
+ "version": 3,
+ "fingerprint": "FINGERPRINT",
+ "phase": "ready",
+ "folder_ids": [
+  1
+ ],
+ "folder_index": 0,
+ "managed_folders": {
+  "1": {
+   "id": 1,
+   "name": "a",
+   "path": "/x"
+  }
+ },
+ "next_file_page": {
+  "1": 1
+ },
+ "files": [
+  {
+   "id": 1,
+   "size": 1200004099,
+   "isVariation": false,
+   "isIgnored": false,
+   "locations": [
+    {
+     "id": 1,
+     "fileId": 1,
+     "managedFolderId": 1,
+     "relativePath": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1/Season 01/[SubsGroup] Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1 - 01 (BD 1080p HEVC FLAC) [002880E3].mkv",
+     "absolutePath": "/media/anime/Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1/Season 01/[SubsGroup] Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1 - 01 (BD 1080p HEVC FLAC) [002880E3].mkv",
+     "isAccessible": true
+    }
+   ],
+   "seriesIds": [
+    {
+     "seriesId": {
+      "id": 1,
+      "aniDB": 10001,
+      "tmdb": {
+       "episode": null,
+       "movie": null,
+       "show": [
+        90001
+       ]
+      }
+     },
+     "episodeIds": [
+      {
+       "id": 1,
+       "aniDB": 200001,
+       "tmdb": {
+        "episode": [
+         3000001
+        ],
+        "movie": null,
+        "show": null
+       },
+       "releaseGroup": 4242,
+       "ed2k": "00000000000000000000000000000007",
+       "fileSize": 1200004099,
+       "percentage": {
+        "start": 0,
+        "end": 100,
+        "size": 100,
+        "group": 0
+       },
+       "source": "AniDB"
+      }
+     ]
+    }
+   ],
+   "created": "2013-02-02T01:01:01.1234567Z",
+   "updated": "2018-07-07T06:06:06.1234567Z"
+  },
+  {
+   "id": 2,
+   "size": 1200008198,
+   "isVariation": false,
+   "isIgnored": false,
+   "locations": [
+    {
+     "id": 2,
+     "fileId": 2,
+     "managedFolderId": 1,
+     "relativePath": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1/Season 01/[SubsGroup] Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1 - 02 (BD 1080p HEVC FLAC) [005101C6].mkv",
+     "absolutePath": "/media/anime/Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1/Season 01/[SubsGroup] Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1 - 02 (BD 1080p HEVC FLAC) [005101C6].mkv",
+     "isAccessible": true
+    }
+   ],
+   "seriesIds": [
+    {
+     "seriesId": {
+      "id": 1,
+      "aniDB": 10001,
+      "tmdb": {
+       "episode": null,
+       "movie": null,
+       "show": [
+        90001
+       ]
+      }
+     },
+     "episodeIds": [
+      {
+       "id": 2,
+       "aniDB": 200002,
+       "tmdb": {
+        "episode": [
+         3000002
+        ],
+        "movie": null,
+        "show": null
+       },
+       "releaseGroup": 4242,
+       "ed2k": "0000000000000000000000000000000E",
+       "fileSize": 1200008198,
+       "percentage": {
+        "start": 0,
+        "end": 100,
+        "size": 100,
+        "group": 0
+       },
+       "source": "AniDB"
+      }
+     ]
+    }
+   ],
+   "created": "2014-03-03T02:02:02.1234567Z",
+   "updated": "2019-08-08T07:07:07.1234567Z"
+  }
+ ],
+ "series_ids": [
+  1
+ ],
+ "series_done": {
+  "1": true
+ },
+ "series": {
+  "1": {
+   "ids": {
+    "id": 1,
+    "parentSeries": 0,
+    "parentGroup": 1,
+    "topLevelGroup": 1,
+    "aniDB": 10001,
+    "tvDB": [
+     70001
+    ],
+    "imDB": null,
+    "tmdb": {
+     "episode": null,
+     "movie": null,
+     "show": [
+      90001
+     ]
+    }
+   },
+   "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+   "description": "n a city where the old gods still trade favours for memories, a courier with no past is hired to carry a sealed letter across seven districts before the winter festival ends. Each district keeps its own calendar, and each keeper of hours wants something different in return for a day. Along the way they meet a retired swordswoman who sells umbrellas, and a clock that has started to lie. Source: AniDB. In a city where the old gods still trade favours for memories, a courier with no past is hired to carry a sealed letter across seven districts before the winter festival ends. Each district keeps its own calendar, and each keeper of hours wants something different in return for a day. Along the ",
+   "created": "2013-02-02T01:01:01.1234567Z",
+   "updated": "2014-03-03T02:02:02.1234567Z",
+   "aniDB": {
+    "id": 10001,
+    "animeId": 0,
+    "type": "TV",
+    "episodeNumber": 0,
+    "airDate": "1991-01-04",
+    "endDate": "2020-03-28",
+    "episodeCount": 13,
+    "title": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+    "titles": [
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "x-jat",
+      "type": "Main",
+      "default": true,
+      "preferred": true
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "en",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "冬の配達人と嘘をつく時計",
+      "language": "ja",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "de",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "fr",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "zh-Hans",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "ko",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "en",
+      "type": "Synonym",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "x-jat",
+      "type": "Main",
+      "default": true,
+      "preferred": true
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "en",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "冬の配達人と嘘をつく時計",
+      "language": "ja",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "de",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "fr",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+      "language": "zh-Hans",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     }
+    ],
+    "rating": {
+     "value": 740,
+     "maxValue": 1000,
+     "votes": 2112,
+     "source": "AniDB"
+    },
+    "restricted": false
+   },
+   "images": {
+    "posters": [
+     {
+      "id": 1,
+      "uid": "00001eef-5b1c-4c0e-9a57-000000000001",
+      "type": "Poster",
+      "source": "TMDB",
+      "resourceID": "/00000000000000000000000000019919.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "backdrops": [
+     {
+      "id": 2,
+      "uid": "00003dde-5b1c-4c0e-9a57-000000000002",
+      "type": "Backdrop",
+      "source": "TMDB",
+      "resourceID": "/00000000000000000000000000033232.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "banners": [
+     {
+      "id": 3,
+      "uid": "00005ccd-5b1c-4c0e-9a57-000000000003",
+      "type": "Banner",
+      "source": "TMDB",
+      "resourceID": "/0000000000000000000000000004cb4b.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "logos": [
+     {
+      "id": 4,
+      "uid": "00007bbc-5b1c-4c0e-9a57-000000000004",
+      "type": "Logo",
+      "source": "TMDB",
+      "resourceID": "/00000000000000000000000000066464.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "discs": null,
+    "thumbnails": null
+   }
+  }
+ },
+ "group_ids": [
+  1
+ ],
+ "group_done": {
+  "1": true
+ },
+ "groups": {
+  "1": {
+   "ids": {
+    "id": 1,
+    "preferredSeries": null,
+    "mainSeries": 1,
+    "mainAnime": 10001,
+    "parentGroup": null,
+    "topLevelGroup": 1
+   },
+   "name": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+   "sortName": "Fuyu no Haitatsunin to Uso wo Tsuku Tokei 1",
+   "description": "n a city where the old gods still trade favours for memories, a courier with no past is hired to carry a sealed letter across seven districts before the winter festival ends. Each district keeps its own calendar, and each keeper of hours wants something different in return for a day. Along the way they meet a retired swordswoman who sells umbrellas, and a clock that has started to lie. Source: AniDB. In a city where the old gods still trade favours for memories, a courier with no past is hired to carry a sealed letter across seven districts before the winter festival ends. Each district keeps its own calendar, and each keeper of hours wants something different in return for a day. Along the ",
+   "images": {
+    "posters": [
+     {
+      "id": 1,
+      "uid": "00001eef-5b1c-4c0e-9a57-000000000001",
+      "type": "Poster",
+      "source": "TMDB",
+      "resourceID": "/00000000000000000000000000019919.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "backdrops": [
+     {
+      "id": 2,
+      "uid": "00003dde-5b1c-4c0e-9a57-000000000002",
+      "type": "Backdrop",
+      "source": "TMDB",
+      "resourceID": "/00000000000000000000000000033232.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "banners": [
+     {
+      "id": 3,
+      "uid": "00005ccd-5b1c-4c0e-9a57-000000000003",
+      "type": "Banner",
+      "source": "TMDB",
+      "resourceID": "/0000000000000000000000000004cb4b.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "logos": [
+     {
+      "id": 4,
+      "uid": "00007bbc-5b1c-4c0e-9a57-000000000004",
+      "type": "Logo",
+      "source": "TMDB",
+      "resourceID": "/00000000000000000000000000066464.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "discs": null,
+    "thumbnails": null
+   },
+   "created": "2013-02-02T01:01:01.1234567Z",
+   "updated": "2014-03-03T02:02:02.1234567Z"
+  }
+ },
+ "group_series": {
+  "1": [
+   1
+  ]
+ },
+ "episode_ids": [
+  1,
+  2
+ ],
+ "episode_done": {
+  "1": true,
+  "14": true,
+  "2": true,
+  "3": true
+ },
+ "episodes": {
+  "1": {
+   "ids": {
+    "id": 1,
+    "parentSeries": 1,
+    "parentGroup": 0,
+    "topLevelGroup": 0,
+    "aniDB": 200001,
+    "tvDB": null,
+    "imDB": null,
+    "tmdb": {
+     "episode": [
+      3000001
+     ],
+     "movie": null,
+     "show": null
+    }
+   },
+   "name": "The Letter That Was Never Sent, Part 1",
+   "description": "n a city where the old gods still trade favours for memories, a courier with no past is hired to carry a sealed letter across seven districts before the winter festival ends. Each district keeps its own calendar, and each keeper of hours wa",
+   "created": "2013-02-02T01:01:01.1234567Z",
+   "updated": "2016-05-05T04:04:04.1234567Z",
+   "aniDB": {
+    "id": 200001,
+    "animeId": 10001,
+    "type": "Normal",
+    "episodeNumber": 1,
+    "airDate": "2020-01-04",
+    "endDate": "",
+    "episodeCount": 0,
+    "title": "The Letter That Was Never Sent, Part 1",
+    "titles": [
+     {
+      "name": "The Letter That Was Never Sent, Part 1",
+      "language": "x-jat",
+      "type": "Main",
+      "default": true,
+      "preferred": true
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 1",
+      "language": "en",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "冬の配達人と嘘をつく時計",
+      "language": "ja",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 1",
+      "language": "de",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 1",
+      "language": "fr",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     }
+    ],
+    "rating": {
+     "value": 7.4,
+     "maxValue": 10,
+     "votes": 112,
+     "source": "AniDB"
+    },
+    "restricted": false
+   },
+   "images": {
+    "posters": null,
+    "backdrops": [
+     {
+      "id": 1,
+      "uid": "00001eef-5b1c-4c0e-9a57-000000000001",
+      "type": "Backdrop",
+      "source": "TMDB",
+      "resourceID": "/00000000000000000000000000019919.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "banners": null,
+    "logos": null,
+    "discs": null,
+    "thumbnails": null
+   },
+   "hasCustomName": false
+  },
+  "14": {
+   "ids": {
+    "id": 14,
+    "parentSeries": 1,
+    "parentGroup": 0,
+    "topLevelGroup": 0,
+    "aniDB": 200014,
+    "tvDB": null,
+    "imDB": null,
+    "tmdb": {
+     "episode": [
+      3000014
+     ],
+     "movie": null,
+     "show": null
+    }
+   },
+   "name": "The Letter That Was Never Sent, Part 1",
+   "description": "",
+   "created": "2012-03-15T14:14:14.1234567Z",
+   "updated": "2015-06-18T17:17:17.1234567Z",
+   "aniDB": {
+    "id": 200014,
+    "animeId": 10001,
+    "type": "Credits",
+    "episodeNumber": 1,
+    "airDate": "2020-01-04",
+    "endDate": "",
+    "episodeCount": 0,
+    "title": "The Letter That Was Never Sent, Part 1",
+    "titles": [
+     {
+      "name": "The Letter That Was Never Sent, Part 1",
+      "language": "x-jat",
+      "type": "Main",
+      "default": true,
+      "preferred": true
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 1",
+      "language": "en",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     }
+    ],
+    "rating": {
+     "value": 7.4,
+     "maxValue": 10,
+     "votes": 112,
+     "source": "AniDB"
+    },
+    "restricted": false
+   },
+   "images": {
+    "posters": null,
+    "backdrops": null,
+    "banners": null,
+    "logos": null,
+    "discs": null,
+    "thumbnails": null
+   },
+   "hasCustomName": false
+  },
+  "2": {
+   "ids": {
+    "id": 2,
+    "parentSeries": 1,
+    "parentGroup": 0,
+    "topLevelGroup": 0,
+    "aniDB": 200002,
+    "tvDB": null,
+    "imDB": null,
+    "tmdb": {
+     "episode": [
+      3000002
+     ],
+     "movie": null,
+     "show": null
+    }
+   },
+   "name": "The Letter That Was Never Sent, Part 2",
+   "description": " a city where the old gods still trade favours for memories, a courier with no past is hired to carry a sealed letter across seven districts before the winter festival ends. Each district keeps its own calendar, and each keeper of hours wan",
+   "created": "2014-03-03T02:02:02.1234567Z",
+   "updated": "2017-06-06T05:05:05.1234567Z",
+   "aniDB": {
+    "id": 200002,
+    "animeId": 10001,
+    "type": "Normal",
+    "episodeNumber": 2,
+    "airDate": "2020-01-04",
+    "endDate": "",
+    "episodeCount": 0,
+    "title": "The Letter That Was Never Sent, Part 2",
+    "titles": [
+     {
+      "name": "The Letter That Was Never Sent, Part 2",
+      "language": "x-jat",
+      "type": "Main",
+      "default": true,
+      "preferred": true
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 2",
+      "language": "en",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "冬の配達人と嘘をつく時計",
+      "language": "ja",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 2",
+      "language": "de",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 2",
+      "language": "fr",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     }
+    ],
+    "rating": {
+     "value": 7.4,
+     "maxValue": 10,
+     "votes": 112,
+     "source": "AniDB"
+    },
+    "restricted": false
+   },
+   "images": {
+    "posters": null,
+    "backdrops": [
+     {
+      "id": 2,
+      "uid": "00003dde-5b1c-4c0e-9a57-000000000002",
+      "type": "Backdrop",
+      "source": "TMDB",
+      "resourceID": "/00000000000000000000000000033232.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "banners": null,
+    "logos": null,
+    "discs": null,
+    "thumbnails": null
+   },
+   "hasCustomName": false
+  },
+  "3": {
+   "ids": {
+    "id": 3,
+    "parentSeries": 1,
+    "parentGroup": 0,
+    "topLevelGroup": 0,
+    "aniDB": 200003,
+    "tvDB": null,
+    "imDB": null,
+    "tmdb": {
+     "episode": [
+      3000003
+     ],
+     "movie": null,
+     "show": null
+    }
+   },
+   "name": "The Letter That Was Never Sent, Part 3",
+   "description": "a city where the old gods still trade favours for memories, a courier with no past is hired to carry a sealed letter across seven districts before the winter festival ends. Each district keeps its own calendar, and each keeper of hours want",
+   "created": "2015-04-04T03:03:03.1234567Z",
+   "updated": "2018-07-07T06:06:06.1234567Z",
+   "aniDB": {
+    "id": 200003,
+    "animeId": 10001,
+    "type": "Normal",
+    "episodeNumber": 3,
+    "airDate": "2020-01-04",
+    "endDate": "",
+    "episodeCount": 0,
+    "title": "The Letter That Was Never Sent, Part 3",
+    "titles": [
+     {
+      "name": "The Letter That Was Never Sent, Part 3",
+      "language": "x-jat",
+      "type": "Main",
+      "default": true,
+      "preferred": true
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 3",
+      "language": "en",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "冬の配達人と嘘をつく時計",
+      "language": "ja",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 3",
+      "language": "de",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     },
+     {
+      "name": "The Letter That Was Never Sent, Part 3",
+      "language": "fr",
+      "type": "Official",
+      "default": false,
+      "preferred": false
+     }
+    ],
+    "rating": {
+     "value": 7.4,
+     "maxValue": 10,
+     "votes": 112,
+     "source": "AniDB"
+    },
+    "restricted": false
+   },
+   "images": {
+    "posters": null,
+    "backdrops": [
+     {
+      "id": 3,
+      "uid": "00005ccd-5b1c-4c0e-9a57-000000000003",
+      "type": "Backdrop",
+      "source": "TMDB",
+      "resourceID": "/0000000000000000000000000004cb4b.jpg",
+      "contentType": "image/jpeg",
+      "available": true,
+      "disabled": false,
+      "preferred": true,
+      "desired": false,
+      "languageCode": "en",
+      "width": 1000,
+      "height": 1500
+     }
+    ],
+    "banners": null,
+    "logos": null,
+    "discs": null,
+    "thumbnails": null
+   },
+   "hasCustomName": false
+  }
+ },
+ "updated_at": "2026-12-01T00:00:00Z"
+}

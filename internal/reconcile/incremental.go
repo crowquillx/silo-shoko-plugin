@@ -72,8 +72,9 @@ type View struct {
 
 // View returns the snapshot behind the last commit and its plan. It fails
 // with ErrNoSnapshot when there is none for the current settings. The file is
-// read once per version and without the VFS lock, which a crawl holds for
-// long stretches: the file is only ever replaced whole.
+// read once per version, usable or not, and without the VFS lock, which a crawl
+// holds for long stretches: the file is only ever replaced whole. A file that
+// could not be read or decoded is read again on the next call.
 func (e *Engine) View() (*View, error) {
 	if e == nil || e.reconciler == nil {
 		return nil, errors.New("reconcile: engine is not configured")
@@ -81,20 +82,30 @@ func (e *Engine) View() (*View, error) {
 	path := vfs.SnapshotPath(e.reconciler.Root())
 	e.viewMu.Lock()
 	defer e.viewMu.Unlock()
-	if stamp, ok := stampFile(path); !ok {
+	info, err := os.Lstat(path)
+	if err != nil {
 		e.view = nil
 		return nil, ErrNoSnapshot
-	} else if e.view != nil && e.viewStamp == stamp {
+	}
+	if e.view != nil && e.viewStamp == stampOf(info) {
 		return e.view, nil
+	}
+	if e.unusable != nil && stampOf(e.unusable) == stampOf(info) && os.SameFile(e.unusable, info) {
+		return nil, ErrNoSnapshot
 	}
 	state, stamp, err := loadStampedState(path)
 	if errors.Is(err, errStaleState) {
+		e.unusable = info
 		return nil, ErrNoSnapshot
 	}
 	if err != nil {
 		return nil, err
 	}
-	if state == nil || state.Fingerprint != e.fingerprint || state.Phase != phaseReady {
+	if state == nil {
+		return nil, ErrNoSnapshot
+	}
+	if state.Fingerprint != e.fingerprint || state.Phase != phaseReady {
+		e.unusable = info
 		return nil, ErrNoSnapshot
 	}
 	snapshot := stateSnapshot(state)
@@ -116,7 +127,7 @@ func (e *Engine) rememberView(locked *vfs.Reconciler, state *crawlState, plan to
 	}
 	view := &View{Snapshot: stateSnapshot(state), Plan: plan, CommittedAt: time.Unix(0, stamp.modified)}
 	e.viewMu.Lock()
-	e.view, e.viewStamp = view, stamp
+	e.view, e.viewStamp, e.unusable = view, stamp, nil
 	e.viewMu.Unlock()
 }
 
@@ -334,7 +345,7 @@ func (e *Engine) refresh(ctx context.Context, state *crawlState, changes Changes
 			if item.missing || !e.inMappedFolder(item.value) {
 				continue
 			}
-			state.Files = append(state.Files, item.value)
+			state.Files = append(state.Files, storedFile(item.value))
 			for seriesID := range fileSeriesIDs(item.value) {
 				seriesToFetch[seriesID] = struct{}{}
 			}
@@ -357,7 +368,7 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 			if _, seen := listed[file.ID]; !seen {
 				order = append(order, file.ID)
 			}
-			listed[file.ID] = file
+			listed[file.ID] = storedFile(file)
 		}
 	}
 	seriesToFetch := make(map[int]struct{})
@@ -395,7 +406,7 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 	}
 	for _, id := range unlisted {
 		if item := confirmed[id]; !item.missing && e.inMappedFolder(item.value) {
-			listed[id] = item.value
+			listed[id] = storedFile(item.value)
 			order = append(order, id)
 			touch(item.value)
 		}
@@ -473,7 +484,7 @@ func (e *Engine) refreshGraph(ctx context.Context, state *crawlState, seriesToFe
 			if item.missing {
 				continue
 			}
-			state.Episodes[id] = item.value
+			state.Episodes[id] = storedEpisode(item.value)
 			state.EpisodeDone[id] = true
 			parent := item.value.IDs.ParentSeries
 			if _, known := state.Series[parent]; parent > 0 && !known && !fetchedSeries[parent] {
@@ -531,11 +542,11 @@ func (e *Engine) refreshSeries(ctx context.Context, state *crawlState, ids map[i
 			delete(state.SeriesDone, id)
 			continue
 		}
-		state.Series[id] = item.value.series
+		state.Series[id] = storedSeries(item.value.series)
 		state.SeriesDone[id] = true
 		for _, episode := range item.value.episodes {
 			if episode.IDs.ID > 0 {
-				state.Episodes[episode.IDs.ID] = episode
+				state.Episodes[episode.IDs.ID] = storedEpisode(episode)
 				state.EpisodeDone[episode.IDs.ID] = true
 			}
 		}
@@ -575,7 +586,7 @@ func (e *Engine) refreshGroups(ctx context.Context, state *crawlState, ids map[i
 			delete(state.GroupDone, id)
 			continue
 		}
-		state.Groups[id] = item.value.group
+		state.Groups[id] = storedGroup(item.value.group)
 		state.GroupDone[id] = true
 		// Keep Shoko's order: it decides the group's season numbers, so
 		// appendUnique, which sorts, must not be used here.
@@ -584,7 +595,7 @@ func (e *Engine) refreshGroups(ctx context.Context, state *crawlState, ids map[i
 			if series.IDs.ID <= 0 {
 				continue
 			}
-			state.Series[series.IDs.ID] = series
+			state.Series[series.IDs.ID] = storedSeries(series)
 			if !containsID(members, series.IDs.ID) {
 				members = append(members, series.IDs.ID)
 			}

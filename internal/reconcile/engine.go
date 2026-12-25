@@ -45,6 +45,11 @@ type Engine struct {
 	viewMu    sync.Mutex
 	view      *View
 	viewStamp fileStamp
+	// unusable is the last snapshot file View read whole and found to be of
+	// another version, of other settings or unfinished. It is compared by
+	// identity too, as a crawl can replace it with a file of the same size
+	// within one tick of a coarse file clock.
+	unusable os.FileInfo
 	// applyMu guards applyState, the snapshot Apply last saved, kept so the
 	// next Apply need not read the file again.
 	applyMu    sync.Mutex
@@ -167,14 +172,18 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 		if err != nil {
 			return err
 		}
-		if state == nil || state.Fingerprint != e.fingerprint {
+		resumed := state != nil && state.Fingerprint == e.fingerprint
+		if !resumed {
 			state = e.newState()
 			if err := saveState(vfs.CrawlStatePath(locked.Root()), state); err != nil {
 				return err
 			}
 		}
 		statePath := vfs.CrawlStatePath(locked.Root())
-		lastSave, dirty := time.Now(), false
+		// A resumed state is written again even if the budget ends before
+		// anything is fetched. Versions up to 0.9.2 left much larger files,
+		// and a step that only had time to read one leaves a smaller one.
+		lastSave, dirty := time.Now(), resumed
 		persist := func() error {
 			if !dirty {
 				return nil
@@ -336,7 +345,7 @@ func (e *Engine) fetchFilePage(ctx context.Context, state *crawlState) error {
 	if err != nil {
 		return err
 	}
-	state.Files = append(state.Files, files...)
+	state.Files = append(state.Files, storedFiles(files)...)
 	if state.FolderFiles == nil {
 		state.FolderFiles = make(map[int]int)
 	}
@@ -412,11 +421,11 @@ func (e *Engine) fetchSeries(ctx context.Context, state *crawlState) error {
 			}
 			continue
 		}
-		state.Series[item.id] = item.series
+		state.Series[item.id] = storedSeries(item.series)
 		state.SeriesDone[item.id] = true
 		for _, episode := range item.episodes {
 			if episode.IDs.ID > 0 {
-				state.Episodes[episode.IDs.ID] = episode
+				state.Episodes[episode.IDs.ID] = storedEpisode(episode)
 				state.EpisodeDone[episode.IDs.ID] = true
 			}
 		}
@@ -487,14 +496,14 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 			}
 			continue
 		}
-		state.Groups[item.id] = item.group
+		state.Groups[item.id] = storedGroup(item.group)
 		// Keep Shoko's order: it decides the group's season numbers.
 		memberIDs := make([]int, 0, len(item.series))
 		for _, series := range item.series {
 			if series.IDs.ID <= 0 {
 				continue
 			}
-			state.Series[series.IDs.ID] = series
+			state.Series[series.IDs.ID] = storedSeries(series)
 			if !containsID(memberIDs, series.IDs.ID) {
 				memberIDs = append(memberIDs, series.IDs.ID)
 			}
@@ -512,53 +521,59 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 }
 
 func (e *Engine) fetchGroupBatch(ctx context.Context, ids []int) []groupFetch {
-	if len(ids) > e.concurrency {
-		ids = ids[:e.concurrency]
-	}
-	results := make(chan groupFetch, len(ids))
-	for _, id := range ids {
-		go func(id int) {
-			group, err := e.client.Group(ctx, id)
-			if err == nil {
-				var series []shoko.Series
-				series, err = e.client.GroupSeries(ctx, id)
-				results <- groupFetch{id: id, group: group, series: series, err: err}
-				return
-			}
-			results <- groupFetch{id: id, err: err}
-		}(id)
-	}
-	resultList := make([]groupFetch, 0, len(ids))
-	for range ids {
-		resultList = append(resultList, <-results)
-	}
+	resultList := lookUp(ctx, e.concurrency, ids, func(id int) (groupFetch, error) {
+		group, err := e.client.Group(ctx, id)
+		if err != nil {
+			return groupFetch{id: id, err: err}, err
+		}
+		series, err := e.client.GroupSeries(ctx, id)
+		return groupFetch{id: id, group: group, series: series, err: err}, err
+	})
 	sort.Slice(resultList, func(i, j int) bool { return resultList[i].id < resultList[j].id })
 	return resultList
 }
 
 func (e *Engine) fetchSeriesBatch(ctx context.Context, ids []int) []seriesFetch {
-	if len(ids) > e.concurrency {
-		ids = ids[:e.concurrency]
-	}
-	results := make(chan seriesFetch, len(ids))
-	for _, id := range ids {
-		go func(id int) {
-			series, err := e.client.Series(ctx, id)
-			if err == nil {
-				var episodes []shoko.Episode
-				episodes, err = e.client.Episodes(ctx, id)
-				results <- seriesFetch{id: id, series: series, episodes: episodes, err: err}
-				return
-			}
-			results <- seriesFetch{id: id, err: err}
-		}(id)
-	}
-	resultList := make([]seriesFetch, 0, len(ids))
-	for range ids {
-		resultList = append(resultList, <-results)
-	}
+	resultList := lookUp(ctx, e.concurrency, ids, func(id int) (seriesFetch, error) {
+		series, err := e.client.Series(ctx, id)
+		if err != nil {
+			return seriesFetch{id: id, err: err}, err
+		}
+		episodes, err := e.client.Episodes(ctx, id)
+		return seriesFetch{id: id, series: series, episodes: episodes, err: err}, err
+	})
 	sort.Slice(resultList, func(i, j int) bool { return resultList[i].id < resultList[j].id })
 	return resultList
+}
+
+// lookUp calls fetch for ids in order, starting the next one as soon as one of
+// the workers is free, so that one slow reply does not hold up the others. It
+// starts no more once a lookup fails, ctx ends or the state is due to be saved,
+// and returns the result of every lookup it started, failed ones included.
+func lookUp[T any](ctx context.Context, workers int, ids []int, fetch func(id int) (T, error)) []T {
+	type reply struct {
+		value T
+		err   error
+	}
+	replies := make(chan reply, workers)
+	start := time.Now()
+	results := make([]T, 0, workers)
+	for next, running, stop := 0, 0, false; ; {
+		for ; !stop && running < workers && next < len(ids); next++ {
+			running++
+			go func(id int) {
+				value, err := fetch(id)
+				replies <- reply{value, err}
+			}(ids[next])
+		}
+		if running == 0 {
+			return results
+		}
+		item := <-replies
+		running--
+		results = append(results, item.value)
+		stop = stop || item.err != nil || ctx.Err() != nil || time.Since(start) >= stateSaveInterval
+	}
 }
 
 type episodeFetch struct {
@@ -601,7 +616,7 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 			}
 			continue
 		}
-		state.Episodes[item.id] = item.episode
+		state.Episodes[item.id] = storedEpisode(item.episode)
 		state.EpisodeDone[item.id] = true
 		parent := item.episode.IDs.ParentSeries
 		if parent > 0 && !containsID(state.SeriesIDs, parent) {
