@@ -254,6 +254,11 @@ func TestCrawlsAndChecksGoOnWithHiddenGroups(t *testing.T) {
 		hidden = append(hidden, fmt.Sprintf("/Group/%d", group), fmt.Sprintf("/Series/%d", series), fmt.Sprintf("/Episode/%d", 10*series))
 	}
 	fake.refuse = refuseOnly(hidden...)
+	// The lists leave out what this user may not see, too.
+	fake.skipped = map[string]bool{}
+	for _, path := range hidden {
+		fake.skipped[path] = true
+	}
 	engine, _ := newSweepEngine(t, fake)
 	for run, want := 1, 16; run <= 4; run++ {
 		step := func() (Outcome, error) { return engine.Step(ctx, 0) }
@@ -266,6 +271,30 @@ func TestCrawlsAndChecksGoOnWithHiddenGroups(t *testing.T) {
 		}
 		want++
 		fake.update(func() { fake.add(200+run, 200+run) })
+	}
+}
+
+// Files that Shoko matched to other series are not lost, even if it then
+// deletes the series they were in.
+func TestFilesMovedToOtherSeriesAreNoLoss(t *testing.T) {
+	ctx := context.Background()
+	fake := smallLibrary(10)
+	engine, root := crawled(t, fake)
+	fake.update(func() {
+		var gone []string
+		for id := 1; id <= 3; id++ {
+			fake.add(100+id, 100+id)
+			delete(fake.files, (100+id)*10)
+			fake.files[id*10] = fakeFile{path: fmt.Sprintf("%d.mkv", id), series: 100 + id, episode: (100 + id) * 10}
+			gone = append(gone, fmt.Sprintf("/Series/%d", id), fmt.Sprintf("/Group/%d", id))
+		}
+		fake.refuse = refuseOnly(gone...)
+	})
+	if _, err := engine.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(vfsLinks(t, root)); got != 10 {
+		t.Fatalf("%d links, want 10", got)
 	}
 }
 

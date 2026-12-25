@@ -103,7 +103,7 @@ func checkLoss(locked *vfs.Reconciler, state *crawlState, plan topology.Plan) er
 		if entry, kept := planned[key]; kept && (entry.ShokoGroupID != 0 || !topology.PathHasGroup(path)) {
 			continue
 		}
-		if skipped[skippedEntry("episode", episodeID)] || explainsLoss(state, skipped, seriesID, file) {
+		if skipped[skippedEntry("episode", episodeID)] || explainsLoss(state, skipped, file) {
 			lost[seriesID] = struct{}{}
 		}
 	}
@@ -116,12 +116,11 @@ func checkLoss(locked *vfs.Reconciler, state *crawlState, plan topology.Plan) er
 
 const acceptLoss = "If the loss is right, delete the VFS output root and run the reconcile task to build it again"
 
-// explainsLoss reports whether a series a link belonged to, or one its file is
-// linked to now, was left out, or its group was.
-func explainsLoss(state *crawlState, skipped map[string]bool, seriesID int, file shoko.File) bool {
-	ids := fileSeriesIDs(file)
-	ids[seriesID] = struct{}{}
-	for id := range ids {
+// explainsLoss reports whether a series the file is linked to now was left
+// out, or its group was. The one its link belonged to does not count: a file
+// that moved to another series is not lost.
+func explainsLoss(state *crawlState, skipped map[string]bool, file shoko.File) bool {
+	for id := range fileSeriesIDs(file) {
 		if skipped[skippedEntry("series", id)] || skipped[skippedEntry("group", state.Series[id].IDs.ParentGroup)] {
 			return true
 		}
