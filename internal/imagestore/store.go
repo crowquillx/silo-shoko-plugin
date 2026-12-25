@@ -46,6 +46,9 @@ type Store struct {
 	prefix string
 	source Source
 
+	// listing starts reading what the bucket already holds, once.
+	listing sync.Once
+
 	mu      sync.Mutex
 	present map[string]bool
 	pending map[string]*upload
@@ -134,9 +137,26 @@ func (s *Store) key(imageID string) string {
 	return key
 }
 
+// list remembers every image the bucket already holds, so that after a restart
+// they are not checked one by one. Images are still checked one by one until it
+// is done, and if the bucket cannot be listed.
+func (s *Store) list() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	for object := range s.client.ListObjects(ctx, s.bucket, minio.ListObjectsOptions{Prefix: s.key(""), Recursive: true}) {
+		if object.Err != nil {
+			return
+		}
+		s.mu.Lock()
+		s.present[object.Key] = true
+		s.mu.Unlock()
+	}
+}
+
 // ensure uploads key once. Concurrent requests for the same image wait for the
 // first upload instead of starting their own.
 func (s *Store) ensure(ctx context.Context, key, imageID string) error {
+	s.listing.Do(func() { go s.list() })
 	s.mu.Lock()
 	if s.present[key] {
 		s.mu.Unlock()

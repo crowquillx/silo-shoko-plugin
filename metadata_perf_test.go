@@ -556,3 +556,67 @@ func TestPerfFlaky(t *testing.T) {
 		fmt.Printf("flaky seasons=%d: %d of %d season calls failed, requests=%d\n", seasons, failed, seasons+1, fake.requests.Load())
 	}
 }
+
+// TestPerfImagesAfterRestart resolves IMAGES images the bucket already holds,
+// 50 a batch and one batch after another, as when browsing, in a new process.
+func TestPerfImagesAfterRestart(t *testing.T) {
+	perfOnly(t)
+	total := perfInts("IMAGES", "5000")[0]
+	for _, rtt := range perfInts("RTT", "20") {
+		var heads, lists, other atomic.Int64
+		delay := time.Duration(rtt) * time.Millisecond
+		bucket := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(delay)
+			if r.Method == http.MethodHead {
+				heads.Add(1)
+				w.Header().Set("ETag", `"etag"`)
+				w.Header().Set("Last-Modified", "Mon, 09 Nov 2026 00:00:00 GMT")
+				return
+			}
+			if r.URL.Query().Get("list-type") != "2" {
+				other.Add(1)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			lists.Add(1)
+			start, _ := strconv.Atoi(r.URL.Query().Get("continuation-token"))
+			end := min(start+1000, total)
+			fmt.Fprintf(w, `<ListBucketResult><Name>images</Name><IsTruncated>%t</IsTruncated><NextContinuationToken>%d</NextContinuationToken>`, end < total, end)
+			for i := start; i < end; i++ {
+				fmt.Fprintf(w, `<Contents><Key>shoko/%s</Key><LastModified>2026-11-09T00:00:00.000Z</LastModified><ETag>"e"</ETag><Size>1</Size></Contents>`, perfUUID(1, i))
+			}
+			fmt.Fprint(w, `</ListBucketResult>`)
+		}))
+		var walls, first []time.Duration
+		for range perfInts("RUNS", "3")[0] {
+			heads.Store(0)
+			lists.Store(0)
+			store, err := imagestore.New(imagestore.Config{Endpoint: bucket.URL, Bucket: "images", AccessKeyID: "key", SecretAccessKey: "secret"}, func(context.Context, string) ([]byte, string, error) {
+				return nil, "", fmt.Errorf("image was copied again")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, _ := perfServer(t, &perfShoko{groups: perfGroup(1)})
+			server.runtime.images = store
+			server.runtime.cfg = config.Connection{BaseURL: "http://shoko.example", ImageMode: config.ImageS3}
+			started := time.Now()
+			for at := 0; at < total; at += 50 {
+				request := &pluginv1.ResolveImageURLsRequest{}
+				for i := at; i < min(at+50, total); i++ {
+					request.Paths = append(request.Paths, "image/"+perfUUID(1, i))
+				}
+				response, err := server.ResolveImageURLs(context.Background(), request)
+				if err != nil || response.GetUrls()[request.Paths[0]] == "" {
+					t.Fatal(err)
+				}
+				if at == 0 {
+					first = append(first, time.Since(started))
+				}
+			}
+			walls = append(walls, time.Since(started))
+		}
+		fmt.Printf("restart images=%d rtt=%dms: heads=%d lists=%d other=%d first batch %s all %s\n", total, rtt, heads.Load(), lists.Load(), other.Load(), perfSpread(first), perfSpread(walls))
+		bucket.Close()
+	}
+}

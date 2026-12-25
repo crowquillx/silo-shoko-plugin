@@ -160,3 +160,33 @@ func TestSharedReadOutlivesItsCaller(t *testing.T) {
 		t.Fatalf("requests = %d", got)
 	}
 }
+
+// TestPerfEvents refreshes a one-season show while Shoko sends an event every
+// so often, as during an import.
+func TestPerfEvents(t *testing.T) {
+	perfOnly(t)
+	for _, every := range []time.Duration{0, time.Second, 200 * time.Millisecond, 50 * time.Millisecond, 10 * time.Millisecond} {
+		fake := &perfShoko{groups: perfGroup(1), rtt: 20 * time.Millisecond}
+		server, _ := perfServer(t, fake)
+		server.runtime.setShowPosters(nil, nil)
+		refreshLikeSilo(t, server, 5)
+		fake.reset()
+		ctx, cancel := context.WithCancel(t.Context())
+		if every > 0 {
+			go func() {
+				for ctx.Err() == nil {
+					time.Sleep(every)
+					server.runtime.reads.drop()
+				}
+			}()
+		}
+		var walls []time.Duration
+		for range 60 {
+			started := time.Now()
+			refreshLikeSilo(t, server, 5)
+			walls = append(walls, time.Since(started))
+		}
+		cancel()
+		fmt.Printf("event every %v: requests per refresh=%.1f %s\n", every, float64(fake.requests.Load())/60, perfSpread(walls))
+	}
+}
