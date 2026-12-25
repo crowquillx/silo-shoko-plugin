@@ -28,9 +28,10 @@ const (
 	pageSize           = 1000
 	defaultConcurrency = 8
 
-	// fileListWorkers is how many pages of a folder's file list are read at
-	// once. Shoko goes through the whole folder for each page, so it is fewer
-	// than for other reads. Eight made a check of a large library at most a
+	// fileListWorkers is how many pages of a folder's file list, or of the
+	// list of all episodes, are read at once. Shoko goes through the whole
+	// folder, or every episode, for each page, so it is fewer than for other
+	// reads. Eight made a check of a large library at most a
 	// sixth quicker than three.
 	fileListWorkers = 3
 
@@ -188,8 +189,13 @@ func (c *Client) fetch(ctx context.Context, target, endpoint string, dst any) er
 
 // connectionDropped reports whether err is a connection that closed before the
 // whole reply arrived. A refused connection, as when Shoko is off, and a
-// timeout are not: sending the request again would only delay the error.
+// timeout are not: sending the request again would only delay the error. Nor is
+// an error Shoko replied with, whatever its text.
 func connectionDropped(err error) bool {
+	var reply *HTTPError
+	if errors.As(err, &reply) {
+		return false
+	}
 	var stream http2.StreamError
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||

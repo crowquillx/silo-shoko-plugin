@@ -17,6 +17,7 @@ import (
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	"github.com/crowquillx/silo-shoko-plugin/internal/animap"
+	"github.com/crowquillx/silo-shoko-plugin/internal/imagestore"
 )
 
 const (
@@ -684,6 +685,42 @@ func TestS3ImageModeHasNoURLWhenTheCopyFails(t *testing.T) {
 	}
 	if got := response.GetUrls()["image/bogus"]; got != "" {
 		t.Fatalf("invalid path resolved to %q", got)
+	}
+}
+
+// New settings replace the image store, so the old one must stop listing its
+// bucket.
+func TestConfigureStopsListingTheOldBucket(t *testing.T) {
+	listing, ended := make(chan struct{}), make(chan struct{})
+	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			close(listing)
+			<-r.Context().Done()
+			close(ended)
+			return
+		}
+		w.Header().Set("ETag", `"etag"`)
+		w.Header().Set("Last-Modified", "Mon, 09 Nov 2026 00:00:00 GMT")
+	}))
+	defer s3.Close()
+	defer s3.CloseClientConnections()
+	images, err := imagestore.New(imagestore.Config{Endpoint: s3.URL, Bucket: "shoko-images", AccessKeyID: "key", SecretAccessKey: "secret"},
+		func(context.Context, string) ([]byte, string, error) { return nil, "", errors.New("not stored") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &runtimeServer{images: images}
+	if _, err := images.URL(context.Background(), "9f8c7d6e-5b4a-4c3d-8e2f-1a0b9c8d7e6f"); err != nil {
+		t.Fatal(err)
+	}
+	<-listing
+	if _, err := runtime.Configure(context.Background(), &pluginv1.ConfigureRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the old bucket is still being listed")
 	}
 }
 

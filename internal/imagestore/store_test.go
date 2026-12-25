@@ -22,6 +22,10 @@ type fakeS3 struct {
 	objects map[string][]byte
 	types   map[string]string
 	puts    atomic.Int32
+	heads   atomic.Int32
+	lists   atomic.Int32
+	// list answers a request to list the bucket. Without one it is refused.
+	list http.HandlerFunc
 }
 
 func newFakeS3(bucket string) *fakeS3 {
@@ -35,12 +39,22 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+		f.lists.Add(1)
+		if f.list == nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		f.list(w, r)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
 	case r.Method == http.MethodHead && key == "":
 		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodHead:
+		f.heads.Add(1)
 		data, ok := f.objects[key]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)

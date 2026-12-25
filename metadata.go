@@ -35,23 +35,25 @@ type seriesDetails struct {
 	tmdbErr   error
 }
 
+// detailConcurrency is how many requests one call has at Shoko at once.
 const detailConcurrency = 8
 
 func fetchSeriesDetails(ctx context.Context, client *shoko.Client, members []shoko.Series) []seriesDetails {
 	details := make([]seriesDetails, len(members))
 	limit := make(chan struct{}, detailConcurrency)
 	var wg sync.WaitGroup
-	for i, series := range members {
-		wg.Add(1)
-		go func(i, id int) {
-			defer wg.Done()
-			limit <- struct{}{}
+	read := func(request func()) {
+		limit <- struct{}{}
+		wg.Go(func() {
 			defer func() { <-limit }()
-			detail := &details[i]
-			detail.genres, detail.genresErr = client.SeriesGenres(ctx, id)
-			detail.cast, detail.castErr = client.SeriesCast(ctx, id)
-			detail.tmdbShows, detail.tmdbErr = client.SeriesTMDBShows(ctx, id)
-		}(i, series.IDs.ID)
+			request()
+		})
+	}
+	for i, series := range members {
+		detail, id := &details[i], series.IDs.ID
+		read(func() { detail.genres, detail.genresErr = client.SeriesGenres(ctx, id) })
+		read(func() { detail.cast, detail.castErr = client.SeriesCast(ctx, id) })
+		read(func() { detail.tmdbShows, detail.tmdbErr = client.SeriesTMDBShows(ctx, id) })
 	}
 	wg.Wait()
 	return details

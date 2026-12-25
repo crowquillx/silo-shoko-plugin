@@ -320,3 +320,20 @@ func TestReadIsRetriedWhenTheServerGoesAway(t *testing.T) {
 		t.Fatalf("%d connections, want the read sent again on a second", got)
 	}
 }
+
+// An error that Shoko replied with is not a dropped connection, even if it
+// quotes the text of one.
+func TestErrorReplyThatQuotesAGoAwayIsNotRetried(t *testing.T) {
+	var requests atomic.Int32
+	client := droppingClient(t, false, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, goAwayMessage, http.StatusBadGateway)
+	})
+	var reply *HTTPError
+	if _, err := client.Series(context.Background(), 7); !errors.As(err, &reply) {
+		t.Fatalf("error = %v, want Shoko's reply", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("%d requests, want 1", got)
+	}
+}

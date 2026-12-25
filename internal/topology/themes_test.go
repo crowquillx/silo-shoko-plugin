@@ -80,6 +80,25 @@ func TestThemePairs(t *testing.T) {
 	}
 }
 
+// Two groups with the same name share their folders, so a season can have a
+// theme folder from each. Their order decides whose files the season gets.
+func TestThemePairsOfSharedFoldersKeepTheirOrder(t *testing.T) {
+	entries := []Entry{
+		themeEntry("Twin (2020)/Season 01/a.mkv", "/m/B/01.mkv", 1, 1),
+		themeEntry("Twin (2020)/Season 01/b.mkv", "/m/A/01.mkv", 2, 1),
+		themeEntry("Twin (2020)/Season 01/c.mkv", "/m/C/01.mkv", 3, 1),
+	}
+	for range 50 {
+		var from []string
+		for _, pair := range ThemePairs(entries) {
+			from = append(from, filepath.ToSlash(pair.SourceDir))
+		}
+		if want := []string{"/m/A", "/m/B", "/m/C"}; !reflect.DeepEqual(from, want) {
+			t.Fatalf("pairs from %v, want %v", from, want)
+		}
+	}
+}
+
 func TestThemePairsNeverSpanManagedFolders(t *testing.T) {
 	entries := []Entry{
 		{LogicalPath: "Show (2020)/Season 01/a.mkv", TargetPath: "/a/Show/01.mkv", SourceRoot: "/a", ShokoSeriesID: 1, SeasonNumber: 1},
