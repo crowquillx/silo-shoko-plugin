@@ -289,6 +289,7 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 		if err != nil {
 			return Outcome{}, err
 		}
+		stageDone("load")
 		var before shoko.Snapshot
 		if skipUnchanged {
 			before = stateSnapshot(state)
@@ -296,6 +297,7 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 		if err := read(state); err != nil {
 			return Outcome{}, err
 		}
+		stageDone("fetch")
 		unchanged := skipUnchanged && sameSnapshot(before, stateSnapshot(state))
 		var outcome Outcome
 		stale := false
@@ -326,12 +328,14 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 			if err := saveState(path, state); err != nil {
 				return err
 			}
+			stageDone("save")
 			if stamp, ok := stampFile(path); ok {
 				e.applyMu.Lock()
 				e.applyState, e.applyStamp = state, stamp
 				e.applyMu.Unlock()
 			}
 			e.rememberView(locked, state, plan, result)
+			stageDone("view")
 			outcome = e.progress(state)
 			outcome.Complete = true
 			outcome.Plan = plan

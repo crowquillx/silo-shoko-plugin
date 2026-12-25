@@ -657,10 +657,12 @@ func (e *Engine) commit(ctx context.Context, locked *vfs.Reconciler, state *craw
 	if err != nil {
 		return topology.Plan{}, vfs.Result{}, err
 	}
+	stageDone("plan")
 	result, err := locked.ReconcileLockedWith(ctx, plan, false, vfs.ReconcileOptions{TrustUnchanged: incremental})
 	if err != nil {
 		return plan, result, err
 	}
+	stageDone("reconcile")
 	if afterReconcileHook != nil {
 		afterReconcileHook()
 	}
@@ -674,6 +676,7 @@ func (e *Engine) commit(ctx context.Context, locked *vfs.Reconciler, state *craw
 	if err != nil {
 		themes.Failures = append(themes.Failures, vfs.Failure{Reason: "theme sync: " + err.Error()})
 	}
+	stageDone("themes")
 	result.Themes = &themes
 	return plan, result, nil
 }
