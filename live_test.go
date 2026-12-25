@@ -51,6 +51,8 @@ type liveFixture struct {
 	group int
 	// patched records the episode IDs Silo was asked to clear, by episode.
 	patched []string
+	// starting is how many more requests Shoko answers as while it starts.
+	starting int
 }
 
 func newLiveFixture(t *testing.T) *liveFixture {
@@ -65,6 +67,14 @@ func newLiveFixture(t *testing.T) *liveFixture {
 		t.Fatal(err)
 	}
 	shokoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fixture.mu.Lock()
+		starting := fixture.starting > 0
+		fixture.starting--
+		fixture.mu.Unlock()
+		if starting {
+			http.Error(w, "The Server is not running.", http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v3/ManagedFolder":
@@ -596,5 +606,119 @@ func TestLiveUpdatesCatchUpAfterARestart(t *testing.T) {
 				t.Fatalf("last crawl %v ago", age)
 			}
 		})
+	}
+}
+
+// Stable Shoko opens its event hub before its API works. The plugin waits for
+// that and then does the check or crawl it would have done.
+func TestLiveUpdatesWaitForShokoToFinishStarting(t *testing.T) {
+	defer func(first, longest time.Duration) { apiRetry, apiRetryMax = first, longest }(apiRetry, apiRetryMax)
+	apiRetry, apiRetryMax = time.Millisecond, time.Millisecond
+	ctx := context.Background()
+	for name, test := range map[string]struct {
+		reconnect bool
+		committed time.Duration
+		crawl     bool
+	}{
+		"reconnect":     {reconnect: true, committed: 3 * time.Hour},
+		"short restart": {committed: time.Hour},
+		"long restart":  {committed: 3 * time.Hour, crawl: true},
+	} {
+		fixture := newLiveFixture(t)
+		// Only a snapshot that names its source can be from a recent crawl.
+		engine, err := reconcile.New(reconcile.Config{Client: fixture.updates.client, Reconciler: fixture.updates.reconciler, ManagedFolderMap: fixture.folderMap, Source: "a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture.updates.engine, fixture.runtime.engine = engine, engine
+		if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-test.committed)
+		if err := os.Chtimes(vfs.SnapshotPath(fixture.root), old, old); err != nil {
+			t.Fatal(err)
+		}
+		fixture.mu.Lock()
+		fixture.starting = 20
+		fixture.group = 5
+		fixture.mu.Unlock()
+		fixture.updates.Connected(ctx, test.reconnect)
+		if crawling := fixture.runtime.backgroundCrawlRunning(); crawling && !test.crawl {
+			t.Fatalf("%s: a check while Shoko started ended in a crawl", name)
+		}
+		fixture.waitForCrawl(t)
+		if err := fixture.runtime.takeBackgroundCrawlError(); err != nil {
+			t.Fatal(err)
+		}
+		if group, ok := fixture.updates.engine.GroupMembers(5); !ok || len(group) != 1 {
+			t.Fatalf("%s: the change made meanwhile was not found", name)
+		}
+	}
+}
+
+// When the connection drops while Shoko starts, only the last connection
+// catches up, and in the way the first would have.
+func TestLiveUpdatesCatchUpOnceForConnectionsThatDrop(t *testing.T) {
+	defer func(first, longest time.Duration) { apiRetry, apiRetryMax = first, longest }(apiRetry, apiRetryMax)
+	apiRetry, apiRetryMax = time.Millisecond, time.Millisecond
+	ctx := context.Background()
+	fixture := newLiveFixture(t)
+	if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-3 * time.Hour)
+	if err := os.Chtimes(vfs.SnapshotPath(fixture.root), old, old); err != nil {
+		t.Fatal(err)
+	}
+	fixture.mu.Lock()
+	fixture.starting = 1 << 30
+	fixture.mu.Unlock()
+	first := make(chan struct{})
+	go func() {
+		defer close(first)
+		fixture.updates.Connected(ctx, false)
+	}()
+	for fixture.updates.connects.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	second := make(chan struct{})
+	go func() {
+		defer close(second)
+		fixture.updates.Connected(ctx, true)
+	}()
+	<-first
+	if fixture.runtime.backgroundCrawlRunning() {
+		t.Fatal("a dropped connection started a crawl")
+	}
+	fixture.mu.Lock()
+	fixture.starting = 0
+	fixture.mu.Unlock()
+	<-second
+	fixture.waitForCrawl(t)
+	info, err := fixture.updates.engine.Snapshot(ctx)
+	if err != nil || time.Since(info.CommittedAt) > time.Minute {
+		t.Fatalf("snapshot = %+v, %v, want one from a crawl", info, err)
+	}
+}
+
+// A process that connected before the VFS was built has nothing to catch up on,
+// so a connection that drops later is followed by a check, not a crawl.
+func TestLiveUpdatesCheckAfterADropWhenTheVFSWasBuiltLater(t *testing.T) {
+	ctx := context.Background()
+	fixture := newLiveFixture(t)
+	fixture.updates.Connected(ctx, false)
+	if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-3 * time.Hour)
+	if err := os.Chtimes(vfs.SnapshotPath(fixture.root), old, old); err != nil {
+		t.Fatal(err)
+	}
+	fixture.updates.Connected(ctx, true)
+	if fixture.runtime.backgroundCrawlRunning() {
+		t.Fatal("the dropped connection was followed by a crawl")
+	}
+	if info, err := fixture.updates.engine.Snapshot(ctx); err != nil || time.Since(info.CommittedAt) > time.Minute {
+		t.Fatalf("snapshot = %+v, %v, want one that was just checked", info, err)
 	}
 }

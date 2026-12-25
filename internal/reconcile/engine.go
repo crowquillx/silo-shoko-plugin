@@ -151,6 +151,10 @@ func (e *Engine) Pending(ctx context.Context) (bool, error) {
 	return pending, err
 }
 
+// maxStalled is how many rounds of lookups in a row may bring nothing before a
+// step fails.
+const maxStalled = 3
+
 // Step advances a crawl until it commits a reconciliation or the supplied
 // budget expires. A budget expiry is a successful incomplete outcome: state
 // remains on disk for the next scheduled task or PollChanges call. A zero
@@ -210,6 +214,7 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 			lastSave, dirty = time.Now(), false
 			return nil
 		}
+		stalled := 0
 		for {
 			if stepCtx.Err() != nil {
 				outcome = e.progress(state)
@@ -281,7 +286,7 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 			default:
 				return fmt.Errorf("reconcile: unsupported crawl phase %q", state.Phase)
 			}
-			before := state.Phase
+			before, had := state.Phase, state.fetched()
 			err := fetch(stepCtx, state)
 			// A failed batch still records the lookups in it that succeeded.
 			dirty = true
@@ -292,6 +297,12 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 					return saveErr
 				}
 				return err
+			}
+			// Lookups that time out are tried again, but not without end.
+			if state.Phase != before || state.fetched() != had || stepCtx.Err() != nil {
+				stalled = 0
+			} else if stalled++; stalled == maxStalled {
+				return errors.Join(fmt.Errorf("reconcile: Shoko let %d rounds of lookups in a row time out", stalled), persist())
 			}
 			// The commit moves the state file, so it is always written on
 			// reaching a new phase.
@@ -816,6 +827,11 @@ func containsID(values []int, value int) bool {
 		}
 	}
 	return false
+}
+
+// fetched counts what a crawl has read, to tell whether it gets on.
+func (s *crawlState) fetched() int {
+	return s.FolderIndex + len(s.Files) + countDone(s.SeriesDone) + countDone(s.GroupDone) + countDone(s.EpisodeDone)
 }
 
 func countDone(values map[int]bool) int {
