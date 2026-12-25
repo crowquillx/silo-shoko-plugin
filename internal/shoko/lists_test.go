@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // listServer serves total items of each list, at most limit on a page.
@@ -111,7 +112,7 @@ func TestAllSeriesHasAniDBDataOnBothGenerations(t *testing.T) {
 // Every known Shoko sends a total. Without one, a short page ends the list.
 func TestReadPagesWithoutATotal(t *testing.T) {
 	for _, total := range []int{0, 5, 10, 25} {
-		items, err := readPages(context.Background(), nil, 10, func(page int) ([]int, int, error) {
+		items, err := readPages(context.Background(), nil, 4, 10, func(page int) ([]int, int, error) {
 			return make([]int, max(min(10, total-(page-1)*10), 0)), 0, nil
 		})
 		if err != nil || len(items) != total {
@@ -126,7 +127,7 @@ func TestReadPagesFailsWithAnyPage(t *testing.T) {
 	client := &Client{concurrency: 4}
 	broken := errors.New("connection dropped")
 	for page := 1; page <= 5; page++ {
-		items, err := readPages(context.Background(), client, 10, func(number int) ([]int, int, error) {
+		items, err := readPages(context.Background(), client, 4, 10, func(number int) ([]int, int, error) {
 			if number == page {
 				return nil, 0, broken
 			}
@@ -135,5 +136,92 @@ func TestReadPagesFailsWithAnyPage(t *testing.T) {
 		if !errors.Is(err, broken) || items != nil {
 			t.Fatalf("page %d: %d items, %v", page, len(items), err)
 		}
+	}
+}
+
+// Items added while the pages are read are found if a page reports them, also
+// when they are on a page that was already read. A list that never stops
+// growing is not read forever.
+func TestReadPagesReadsOnWhenTheListGrows(t *testing.T) {
+	for name, test := range map[string]struct {
+		total  func(reads int) int
+		pages  int
+		reads  int
+		items  int
+		tooBig bool
+	}{
+		"not at all":          {total: func(int) int { return 25 }, pages: 10, reads: 3, items: 25},
+		"on the last page":    {total: func(reads int) int { return 25 + 3*min(reads/3, 1) }, pages: 10, reads: 4, items: 28},
+		"by whole pages":      {total: func(reads int) int { return 25 + 20*min(reads/3, 1) }, pages: 10, reads: 6, items: 45},
+		"after a full page":   {total: func(reads int) int { return 30 + min(reads/3, 1) }, pages: 10, reads: 4, items: 31},
+		"with every read":     {total: func(reads int) int { return 20 + reads }, pages: 10, reads: 6, items: 26},
+		"beyond what is read": {total: func(reads int) int { return 25 + 20*min(reads/3, 1) }, pages: 4, reads: 3, tooBig: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reads := 0
+			// One worker, so the reads come in order.
+			items, err := readPages(context.Background(), &Client{}, 1, test.pages, func(page int) ([]int, int, error) {
+				reads++
+				total := test.total(reads)
+				var list []int
+				for id := (page-1)*10 + 1; id <= min(page*10, total); id++ {
+					list = append(list, id)
+				}
+				return list, total, nil
+			})
+			if reads != test.reads || errors.Is(err, ErrListTooLong) != test.tooBig || !test.tooBig && err != nil {
+				t.Fatalf("%d reads, %v, want %d", reads, err, test.reads)
+			}
+			if len(items) != test.items {
+				t.Fatalf("%d items, want %d: %v", len(items), test.items, items)
+			}
+			for index, id := range items {
+				if id != index+1 {
+					t.Fatalf("items = %v", items)
+				}
+			}
+		})
+	}
+}
+
+// Shoko goes through the whole folder for each page of files, so only a few
+// are read at once. A file added meanwhile is still found.
+func TestFilesForManagedFolderReadsAFewPagesAtOnce(t *testing.T) {
+	var mu sync.Mutex
+	open, most, total := 0, 0, 11500
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		mu.Lock()
+		open++
+		most = max(most, open)
+		if page == 6 {
+			total = 11501
+		}
+		now := total
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		var items []string
+		for id := (page-1)*pageSize + 1; id <= min(page*pageSize, now); id++ {
+			items = append(items, fmt.Sprintf(`{"ID":%d}`, id))
+		}
+		mu.Lock()
+		open--
+		mu.Unlock()
+		fmt.Fprintf(w, `{"Total":%d,"List":[%s]}`, now, strings.Join(items, ","))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := client.FilesForManagedFolder(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 11501 || files[11500].ID != 11501 {
+		t.Fatalf("%d files, want the one added meanwhile too", len(files))
+	}
+	if most < 2 || most > fileListWorkers {
+		t.Fatalf("%d pages were read at once, want up to %d", most, fileListWorkers)
 	}
 }

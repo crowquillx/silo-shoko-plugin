@@ -8,11 +8,16 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"sync"
 )
 
 // listPageSize is the largest page Shoko serves of its groups, series and
 // anime. It answers a larger one with an error.
 const listPageSize = 100
+
+// maxListGrowth is how often a list that grew while it was read is read on. A
+// server that is importing can add to it faster than it is read.
+const maxListGrowth = 3
 
 // ErrListTooLong means a list has more pages than the caller allowed.
 var ErrListTooLong = errors.New("shoko: the list has too many pages")
@@ -55,7 +60,7 @@ func (c *Client) AllSeries(ctx context.Context, maxPages int) ([]Series, error) 
 }
 
 func listAll[T any](ctx context.Context, c *Client, endpoint string, query url.Values, maxPages int) ([]T, error) {
-	return readPages(ctx, c, maxPages, func(page int) ([]T, int, error) {
+	return readPages(ctx, c, c.concurrency, maxPages, func(page int) ([]T, int, error) {
 		values := url.Values{"pageSize": {strconv.Itoa(listPageSize)}, "page": {strconv.Itoa(page)}}
 		for key, value := range query {
 			values[key] = value
@@ -73,11 +78,13 @@ func listAll[T any](ctx context.Context, c *Client, endpoint string, query url.V
 }
 
 // readPages reads every page of a list, the first by itself since its total
-// says how many there are, and the others side by side. Without a total it
-// reads on until a page is shorter than the first. The list can change while its
-// pages are read, so an item may be missing or appear twice: that an item is
-// not listed does not mean that Shoko does not have it.
-func readPages[T any](ctx context.Context, c *Client, maxPages int, read func(page int) ([]T, int, error)) ([]T, error) {
+// says how many there are, and the others side by side, by that many workers.
+// Without a total it reads on until a page is shorter than the first. When a
+// page reports more items than the first did, the end of the list is read
+// again, up to maxListGrowth times. The list can still change while its pages
+// are read, so an item may be missing or appear twice: that an item is not
+// listed does not mean that Shoko does not have it.
+func readPages[T any](ctx context.Context, c *Client, workers, maxPages int, read func(page int) ([]T, int, error)) ([]T, error) {
 	first, total, err := read(1)
 	if total <= 0 {
 		list := first
@@ -93,22 +100,39 @@ func readPages[T any](ctx context.Context, c *Client, maxPages int, read func(pa
 	if err != nil || len(first) == 0 || len(first) >= total {
 		return first, err
 	}
-	pages := (total + len(first) - 1) / len(first)
-	if pages > maxPages {
-		return nil, ErrListTooLong
+	results := map[int][]T{1: first}
+	var mu sync.Mutex
+	pages := 0
+	for start, growth := 2, 0; ; growth++ {
+		pages = (total + len(first) - 1) / len(first)
+		if pages > maxPages {
+			return nil, ErrListTooLong
+		}
+		pending := make([]int, 0, pages-start+1)
+		for page := start; page <= pages; page++ {
+			pending = append(pending, page)
+		}
+		latest := total
+		if err := c.parallelBy(ctx, workers, pending, func(page int) error {
+			items, count, err := read(page)
+			mu.Lock()
+			defer mu.Unlock()
+			results[page] = items
+			latest = max(latest, count)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		if latest == total || growth == maxListGrowth {
+			break
+		}
+		// The page the list ended on, unless it was full, has more now.
+		start = max(total/len(first)+1, 2)
+		total = latest
 	}
-	results := make([][]T, pages+1)
-	results[1] = first
-	rest := make([]int, 0, pages-1)
-	for page := 2; page <= pages; page++ {
-		rest = append(rest, page)
+	list := make([]T, 0, total)
+	for page := 1; page <= pages; page++ {
+		list = append(list, results[page]...)
 	}
-	if err := c.parallel(ctx, rest, func(page int) error {
-		items, _, err := read(page)
-		results[page] = items
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	return slices.Concat(results...), nil
+	return list, nil
 }

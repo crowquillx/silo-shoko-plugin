@@ -27,6 +27,12 @@ const (
 	pageSize           = 1000
 	defaultConcurrency = 8
 
+	// fileListWorkers is how many pages of a folder's file list are read at
+	// once. Shoko goes through the whole folder for each page, so it is fewer
+	// than for other reads. Eight made a check of a large library at most a
+	// sixth quicker than three.
+	fileListWorkers = 3
+
 	// Daily servers serve folders from /ManagedFolder and stable servers from
 	// /ImportFolder. The two routes return the same shape.
 	managedFolderRoute = "/ManagedFolder"
@@ -387,7 +393,7 @@ func (c *Client) FilesForManagedFolder(ctx context.Context, folderID int) ([]Fil
 	if folderID < 1 {
 		return nil, errors.New("shoko: managed folder ID must be positive")
 	}
-	return readPages(ctx, c, math.MaxInt, func(page int) ([]File, int, error) {
+	return readPages(ctx, c, fileListWorkers, math.MaxInt, func(page int) ([]File, int, error) {
 		return c.FilesForManagedFolderPage(ctx, folderID, page)
 	})
 }
@@ -795,10 +801,14 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 }
 
 func (c *Client) parallel(ctx context.Context, ids []int, fn func(int) error) error {
+	return c.parallelBy(ctx, c.concurrency, ids, fn)
+}
+
+// parallelBy is parallel with that many workers.
+func (c *Client) parallelBy(ctx context.Context, workers int, ids []int, fn func(int) error) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	workers := c.concurrency
 	if workers < 1 {
 		workers = defaultConcurrency
 	}
