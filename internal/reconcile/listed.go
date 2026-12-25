@@ -126,13 +126,22 @@ func sameRecords[T any](a, b map[int]T) bool {
 }
 
 // sameRecord reports whether two reads of a record say the same. Those that
-// differ are compared again as stored, since a record from the snapshot has
-// been through JSON, which does not tell an empty list from a missing one.
+// differ are compared again as they are read back from the snapshot, since JSON
+// does not tell an empty list from a missing one.
 func sameRecord[T any](a, b T) bool {
 	if reflect.DeepEqual(a, b) {
 		return true
 	}
 	left, leftErr := json.Marshal(a)
 	right, rightErr := json.Marshal(b)
-	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
+	if leftErr != nil || rightErr != nil {
+		return false
+	}
+	if bytes.Equal(left, right) {
+		return true
+	}
+	// A struct of empty lists is written as {}, and once read back not at all.
+	var storedA, storedB T
+	return json.Unmarshal(left, &storedA) == nil && json.Unmarshal(right, &storedB) == nil &&
+		reflect.DeepEqual(storedA, storedB)
 }
