@@ -246,7 +246,7 @@ func (e *Engine) loadSnapshot(locked *vfs.Reconciler) (*crawlState, fileStamp, e
 // held up by a large batch. If another commit lands meanwhile, the changes
 // are read again on top of it.
 func (e *Engine) Apply(ctx context.Context, changes Changes) (Outcome, error) {
-	return e.update(ctx, false, func(state *crawlState) error {
+	return e.update(ctx, true, func(state *crawlState) error {
 		return e.refresh(ctx, state, changes)
 	})
 }
@@ -299,6 +299,7 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 		}
 		stageDone("fetch")
 		unchanged := skipUnchanged && sameSnapshot(before, stateSnapshot(state))
+		stageDone("compare")
 		var outcome Outcome
 		stale := false
 		err = e.reconciler.WithExclusive(ctx, func(locked *vfs.Reconciler) error {
@@ -399,16 +400,25 @@ func (e *Engine) refresh(ctx context.Context, state *crawlState, changes Changes
 		for id, file := range files {
 			byID[id] = file.value
 		}
+		// A file keeps its place, so that one read again without a change leaves
+		// the snapshot as it was.
 		kept := state.Files[:0]
+		placed := make(map[int]bool, len(files))
 		for _, file := range state.Files {
-			if _, changed := byID[file.ID]; changed {
-				// The old links tell which series lose an episode.
-				for id := range fileSeriesIDs(file) {
-					seriesToFetch[id] = struct{}{}
-				}
+			current, changed := byID[file.ID]
+			if !changed {
+				kept = append(kept, file)
 				continue
 			}
-			kept = append(kept, file)
+			// The old links tell which series lose an episode.
+			for id := range fileSeriesIDs(file) {
+				seriesToFetch[id] = struct{}{}
+			}
+			if placed[file.ID] || files[file.ID].missing || !e.inMappedFolder(current) {
+				continue
+			}
+			placed[file.ID] = true
+			kept = append(kept, storedFile(current))
 		}
 		state.Files = kept
 		for _, id := range sortedKeys(files) {
@@ -416,7 +426,9 @@ func (e *Engine) refresh(ctx context.Context, state *crawlState, changes Changes
 			if item.missing || !e.inMappedFolder(item.value) {
 				continue
 			}
-			state.Files = append(state.Files, storedFile(item.value))
+			if !placed[id] {
+				state.Files = append(state.Files, storedFile(item.value))
+			}
 			for seriesID := range fileSeriesIDs(item.value) {
 				seriesToFetch[seriesID] = struct{}{}
 			}
