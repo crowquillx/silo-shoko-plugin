@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
@@ -18,7 +19,13 @@ func isMissing(err error) bool {
 }
 
 func (s *crawlState) skip(kind string, id int) {
-	s.Skipped = append(s.Skipped, skippedEntry(kind, id))
+	if !s.skipped(kind, id) {
+		s.Skipped = append(s.Skipped, skippedEntry(kind, id))
+	}
+}
+
+func (s *crawlState) skipped(kind string, id int) bool {
+	return slices.Contains(s.Skipped, skippedEntry(kind, id))
 }
 
 func skippedEntry(kind string, id int) string { return fmt.Sprintf("%s %d", kind, id) }

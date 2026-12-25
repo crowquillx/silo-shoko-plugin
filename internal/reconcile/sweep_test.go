@@ -233,3 +233,43 @@ func TestSnapshotIgnoresACrawlDateInTheFuture(t *testing.T) {
 		}
 	}
 }
+
+// What Shoko says is gone is asked for and counted once, however many rounds
+// the sweep needs.
+func TestSweepSkipsAGoneEntryOnce(t *testing.T) {
+	fake := &fakeShoko{
+		files:       map[int]fakeFile{9: {path: "a.mkv", series: 7, episode: 42}},
+		seriesGroup: map[int]int{7: 3, 8: 3},
+		episodes:    map[int][2]int{42: {7, 1}},
+	}
+	engine, _ := newSweepEngine(t, fake)
+	ctx := context.Background()
+	if _, err := engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	fake.update(func() {
+		// Episode 50 and series 60 are gone. Episode 51 is unlisted and names
+		// a series that is new to the snapshot, which takes another round.
+		fake.files[10] = fakeFile{path: "b.mkv", series: 7, episode: 50}
+		fake.files[11] = fakeFile{path: "c.mkv", series: 0, episode: 51}
+		fake.files[12] = fakeFile{path: "d.mkv", series: 60, episode: 42}
+		fake.episodes[51] = [2]int{9, 1}
+		fake.unlistedEpisodes = map[int]bool{51: true}
+		fake.seriesGroup[9] = 5
+	})
+	outcome, err := engine.Sweep(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"series 60", "episode 50"}; !slices.Equal(outcome.Skipped, want) {
+		t.Errorf("skipped = %v, want %v", outcome.Skipped, want)
+	}
+	if fake.count("/Series/9") != 1 {
+		t.Error("the sweep needed no second round")
+	}
+	for _, path := range []string{"/Episode/50", "/Series/60"} {
+		if got := fake.count(path); got != 1 {
+			t.Errorf("%s was read %d times", path, got)
+		}
+	}
+}

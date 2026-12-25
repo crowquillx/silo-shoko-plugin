@@ -510,7 +510,7 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 	moved := make(map[int]struct{})
 	for _, file := range state.Files {
 		for id := range fileSeriesIDs(file) {
-			if _, grouped := listedIn[id]; !grouped {
+			if _, grouped := listedIn[id]; !grouped && !state.skipped("series", id) {
 				moved[id] = struct{}{}
 			}
 		}
@@ -708,7 +708,7 @@ func missingEpisodes(state *crawlState) []int {
 				if episode.ID == nil || *episode.ID <= 0 {
 					continue
 				}
-				if _, ok := state.Episodes[*episode.ID]; !ok {
+				if _, ok := state.Episodes[*episode.ID]; !ok && !state.skipped("episode", *episode.ID) {
 					missing[*episode.ID] = struct{}{}
 				}
 			}
