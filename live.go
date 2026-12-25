@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	sdkruntime "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtime"
@@ -97,6 +98,10 @@ type liveUpdates struct {
 	// applyFailures counts the VFS batches in a row that failed to apply. Only
 	// the watcher's dispatch reads and writes it.
 	applyFailures int
+	// connects counts the connections to Shoko's events, and caughtUp is set
+	// once one of them caught up.
+	connects atomic.Int64
+	caughtUp atomic.Bool
 }
 
 // showFolder is how a show is found in Silo: the VFS folder Silo has for it,
@@ -210,6 +215,10 @@ func (l *liveUpdates) Connected(ctx context.Context, reconnect bool) {
 		s.connectedAt = time.Now()
 		s.connections++
 	})
+	connection := l.connects.Add(1)
+	// An earlier connection that dropped before it caught up leaves that to
+	// this one.
+	reconnect = reconnect && (connection == 1 || l.caughtUp.Load())
 	info, err := l.engine.Snapshot(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -219,12 +228,20 @@ func (l *liveUpdates) Connected(ctx context.Context, reconnect bool) {
 	}
 	switch {
 	case info.Exists && !reconnect && time.Since(info.CommittedAt) < catchUpAfter:
+		l.caughtUp.Store(true)
 		return
 	case !info.Exists && !l.vfsBuilt(ctx):
 		// The VFS has never been built; the reconcile task builds it first.
+		l.caughtUp.Store(true)
 		return
 	}
 	if l.runtime.backgroundCrawlRunning() {
+		l.caughtUp.Store(true)
+		return
+	}
+	// Stable Shoko accepts this connection before it has loaded its database,
+	// and until then refuses every other request.
+	if !l.waitForAPI(ctx, connection) {
 		return
 	}
 	// A dropped connection is usually short, and so is a restart: Silo starts a
@@ -233,14 +250,53 @@ func (l *liveUpdates) Connected(ctx context.Context, reconnect bool) {
 	// process that starts after a longer time may have missed far more, so it
 	// crawls, as it does for another Shoko server or user or plugin version.
 	short := time.Since(info.CommittedAt) < sweepCatchUpWithin && time.Since(info.CrawledAt) < crawlAtLeastEvery
-	if info.Exists && (reconnect || short) && l.sweep(ctx) {
+	for info.Exists && (reconnect || short) {
+		if l.sweep(ctx) {
+			l.caughtUp.Store(true)
+			return
+		}
+		if l.apiReady(ctx) {
+			break
+		}
+		if !l.waitForAPI(ctx, connection) {
+			return
+		}
+	}
+	if ctx.Err() != nil {
 		return
 	}
-	if ctx.Err() != nil || l.runtime.backgroundCrawlRunning() {
+	l.caughtUp.Store(true)
+	if l.runtime.backgroundCrawlRunning() {
 		return
 	}
 	logf("shokoanime: crawling Shoko to catch up on changes made while not listening")
 	l.runtime.startBackgroundCrawl(l.engine)
+}
+
+// apiRetry is the first wait between two looks at whether Shoko's API answers,
+// and apiRetryMax the longest.
+var apiRetry, apiRetryMax = 2 * time.Second, 10 * time.Second
+
+// waitForAPI waits until Shoko's API answers. It returns false if ctx ends or
+// a later connection takes over first.
+func (l *liveUpdates) waitForAPI(ctx context.Context, connection int64) bool {
+	for wait := apiRetry; !l.apiReady(ctx); wait = min(2*wait, apiRetryMax) {
+		if !sleep(ctx, wait) || l.connects.Load() != connection {
+			return false
+		}
+	}
+	return ctx.Err() == nil && l.connects.Load() == connection
+}
+
+// apiReady reports whether Shoko's API answers, be it with a refusal that
+// waiting does not help, such as of the API key.
+func (l *liveUpdates) apiReady(ctx context.Context) bool {
+	_, err := l.client.ManagedFolders(ctx)
+	var httpErr *shoko.HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode < 500 && !strings.Contains(httpErr.Detail, "Database is Blocked")
+	}
+	return !shoko.IsUnreachable(err)
 }
 
 // sweep checks the VFS against Shoko's file list and groups, and reports

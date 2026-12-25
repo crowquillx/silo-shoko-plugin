@@ -3,9 +3,11 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -77,17 +79,30 @@ const (
 	stableAfter = time.Minute
 )
 
+var portNumber = regexp.MustCompile(`:\d+\b`)
+
 // backoff decides how long to wait before connecting again. The zero value is
 // ready to use.
 type backoff struct {
 	// dial and drop are the next waits after an attempt that could not
 	// connect and after a connection that dropped.
 	dial, drop time.Duration
+	// refused is the next wait after Shoko refused the API key.
+	refused time.Duration
 }
 
 // after returns the wait after an attempt that ended. lasted is how long its
-// connection was open, and opened is false if there was none.
-func (b *backoff) after(opened bool, lasted time.Duration) time.Duration {
+// connection was open, and opened is false if there was none. A refused API key
+// is tried less and less often, as it seldom starts to work by itself, and a
+// ban tool may count the attempts.
+func (b *backoff) after(opened bool, lasted time.Duration, err error) time.Duration {
+	var httpErr *signalr.HTTPError
+	if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusUnauthorized || httpErr.StatusCode == http.StatusForbidden) {
+		wait := max(b.refused, minBackoff)
+		b.refused = min(2*wait, maxBackoff)
+		return wait
+	}
+	b.refused = 0
 	if !opened {
 		wait := max(b.dial, minBackoff)
 		b.dial = min(2*wait, maxDialBackoff)
@@ -173,12 +188,13 @@ func (w *Watcher) Run(ctx context.Context) {
 			return
 		}
 		opened := !openedAt.IsZero()
-		wait := next.after(opened, time.Since(openedAt))
+		wait := next.after(opened, time.Since(openedAt), err)
 		// While Shoko is off the same failure repeats every few seconds: it is
-		// logged once.
-		if line := fmt.Sprintf("shokoanime: Shoko event connection lost, retrying in %s: %v", wait, err); opened || line != logged {
+		// logged once, whatever local port it names.
+		line := fmt.Sprintf("shokoanime: Shoko event connection lost, retrying in %s: %v", wait, err)
+		if same := portNumber.ReplaceAllString(line, ":"); opened || same != logged {
 			w.config.Logf("%s", line)
-			logged = line
+			logged = same
 		}
 		if w.config.OnDisconnect != nil {
 			w.config.OnDisconnect(err)
