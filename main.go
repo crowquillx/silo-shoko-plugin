@@ -183,6 +183,7 @@ func (s *runtimeServer) Configure(_ context.Context, req *pluginv1.ConfigureRequ
 	s.client = next.client
 	s.reconciler = next.reconciler
 	s.engine = next.engine
+	oldImages := s.images
 	s.images = next.images
 	s.configErr = err
 	s.verifiedUntil = time.Time{}
@@ -195,6 +196,9 @@ func (s *runtimeServer) Configure(_ context.Context, req *pluginv1.ConfigureRequ
 	}
 	s.live, s.stopLive = nil, nil
 	s.liveMu.Unlock()
+	if oldImages != nil {
+		oldImages.Close()
+	}
 	// A crawl can no longer start for the old settings, so this stops the
 	// last one that could.
 	s.cancelBackgroundCrawl()

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -23,6 +24,20 @@ import (
 // as soon as it resolves the link, and resolves stored paths again when it
 // needs them, so a week, the longest S3 allows, is plenty.
 const LinkLifetime = 7 * 24 * time.Hour
+
+// The bucket is listed in steps of listStep keys, the most S3 returns at once.
+// The first freeListSteps run right away. After that a step is only worth its
+// cost while images are still being checked one by one, so each takes
+// checksPerListStep more checks. maxListSteps bounds the memory a very large
+// bucket can take.
+const (
+	listStep          = 1000
+	freeListSteps     = 5
+	checksPerListStep = 10
+	maxListSteps      = 100
+	listStepRequests  = 10
+	listStepTimeout   = time.Minute
+)
 
 // Config names the bucket. Objects are written with path-style addressing,
 // which Garage, MinIO and AWS all accept.
@@ -46,9 +61,22 @@ type Store struct {
 	prefix string
 	source Source
 
+	// background ends when the store is closed.
+	background context.Context
+	stop       context.CancelFunc
+
 	mu      sync.Mutex
 	present map[string]bool
 	pending map[string]*upload
+	// checks counts the images looked up one by one. listing is set while the
+	// bucket is being listed, and listed once there is nothing more to list or
+	// listing failed. listSteps counts the steps started, and listedTo, used
+	// only by the running step, is the last key seen.
+	checks    int
+	listing   bool
+	listed    bool
+	listSteps int
+	listedTo  string
 }
 
 type upload struct {
@@ -90,14 +118,22 @@ func New(cfg Config, source Source) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("imagestore: %w", err)
 	}
+	background, stop := context.WithCancel(context.Background())
 	return &Store{
-		client:  client,
-		bucket:  strings.TrimSpace(cfg.Bucket),
-		prefix:  strings.Trim(strings.TrimSpace(cfg.Prefix), "/"),
-		source:  source,
-		present: make(map[string]bool),
-		pending: make(map[string]*upload),
+		client:     client,
+		bucket:     strings.TrimSpace(cfg.Bucket),
+		prefix:     strings.Trim(strings.TrimSpace(cfg.Prefix), "/"),
+		source:     source,
+		background: background,
+		stop:       stop,
+		present:    make(map[string]bool),
+		pending:    make(map[string]*upload),
 	}, nil
+}
+
+// Close stops listing the bucket. Calls to URL still work.
+func (s *Store) Close() {
+	s.stop()
 }
 
 // Check confirms the bucket exists and the key can reach it.
@@ -134,6 +170,68 @@ func (s *Store) key(imageID string) string {
 	return key
 }
 
+// nextListStep reports whether the bucket should be listed further now, and
+// counts the step if so. The caller holds s.mu.
+func (s *Store) nextListStep() bool {
+	if s.listed || s.listSteps >= min(maxListSteps, freeListSteps+s.checks/checksPerListStep) {
+		return false
+	}
+	s.listSteps++
+	return true
+}
+
+// list remembers images the bucket already holds, so that after a restart they
+// need not be checked one by one. Like that check, it only looks at whether
+// the object exists. If the bucket cannot be listed, images are checked one by
+// one as before.
+func (s *Store) list() {
+	for {
+		more := s.listStep()
+		s.mu.Lock()
+		s.listed = !more
+		if !s.nextListStep() {
+			s.listing = false
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+	}
+}
+
+// listStep lists up to listStep keys after the last one seen, and reports
+// whether there may be more.
+func (s *Store) listStep() bool {
+	ctx, cancel := context.WithTimeout(s.background, listStepTimeout)
+	defer cancel()
+	// The client follows empty pages by itself, without end if the server
+	// keeps sending them, so the requests of a step are bounded here.
+	requests := 0
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GetConn: func(string) {
+		if requests++; requests > listStepRequests {
+			cancel()
+		}
+	}})
+	prefix := s.key("")
+	keys := 0
+	for object := range s.client.ListObjectsIter(ctx, s.bucket, minio.ListObjectsOptions{
+		Prefix: prefix, Recursive: true, StartAfter: s.listedTo, MaxKeys: listStep,
+	}) {
+		// Keys come in order, so one that is not after the last means the
+		// server is repeating itself.
+		if object.Err != nil || !strings.HasPrefix(object.Key, prefix) || object.Key <= s.listedTo {
+			return false
+		}
+		s.listedTo = object.Key
+		s.mu.Lock()
+		s.present[object.Key] = true
+		s.mu.Unlock()
+		if keys++; keys == listStep {
+			return true
+		}
+	}
+	return false
+}
+
 // ensure uploads key once. Concurrent requests for the same image wait for the
 // first upload instead of starting their own.
 func (s *Store) ensure(ctx context.Context, key, imageID string) error {
@@ -153,6 +251,11 @@ func (s *Store) ensure(ctx context.Context, key, imageID string) error {
 	}
 	current := &upload{done: make(chan struct{})}
 	s.pending[key] = current
+	s.checks++
+	if !s.listing && s.nextListStep() {
+		s.listing = true
+		go s.list()
+	}
 	s.mu.Unlock()
 
 	current.err = s.copy(ctx, key, imageID)
