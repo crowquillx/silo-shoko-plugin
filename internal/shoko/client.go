@@ -472,7 +472,7 @@ func IsHidden(err error) bool {
 // as an error status or a body the client cannot decode, is not one.
 func IsUnreachable(err error) bool {
 	var netErr net.Error
-	return errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF)
+	return errors.As(err, &netErr) || connectionDropped(err)
 }
 
 func (c *Client) Series(ctx context.Context, seriesID int) (Series, error) {

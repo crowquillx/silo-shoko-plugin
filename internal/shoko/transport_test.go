@@ -249,3 +249,12 @@ func TestClientsShareAConnectionPerWorker(t *testing.T) {
 		t.Fatalf("%d connections for %d clients of %d workers, want %d", got, len(rounds), defaultConcurrency, defaultConcurrency)
 	}
 }
+
+func TestReplyCutOffIsUnreachable(t *testing.T) {
+	for _, http2 := range []bool{false, true} {
+		client := droppingClient(t, http2, func(w http.ResponseWriter, _ *http.Request) { cutReply(w) })
+		if _, err := client.EpisodeWatched(context.Background(), 1); err == nil || !IsUnreachable(err) {
+			t.Errorf("HTTP/2 %t: IsUnreachable(%v) = false, want true", http2, err)
+		}
+	}
+}
