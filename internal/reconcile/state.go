@@ -53,7 +53,12 @@ type crawlState struct {
 	EpisodeIDs  []int                 `json:"episode_ids"`
 	EpisodeDone map[int]bool          `json:"episode_done"`
 	Episodes    map[int]shoko.Episode `json:"episodes"`
-	UpdatedAt   time.Time             `json:"updated_at"`
+	// Skipped names the entries left out because Shoko said they are gone or
+	// hidden, and Rechecked says that the lists were read again after some
+	// were; see recheck.
+	Skipped   []string  `json:"skipped,omitempty"`
+	Rechecked bool      `json:"rechecked,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // fileStamp identifies one written version of a state file.

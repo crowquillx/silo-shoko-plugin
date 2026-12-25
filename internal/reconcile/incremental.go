@@ -293,6 +293,7 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 		if skipUnchanged {
 			before = stateSnapshot(state)
 		}
+		state.Skipped = nil
 		if err := read(state); err != nil {
 			return Outcome{}, err
 		}
@@ -546,6 +547,7 @@ func (e *Engine) refreshGraph(ctx context.Context, state *crawlState, seriesToFe
 		for _, id := range sortedKeys(episodes) {
 			item := episodes[id]
 			if item.missing {
+				state.skip("episode", id)
 				continue
 			}
 			state.Episodes[id] = storedEpisode(item.value)
@@ -604,6 +606,7 @@ func (e *Engine) refreshSeries(ctx context.Context, state *crawlState, ids map[i
 		if item.missing {
 			delete(state.Series, id)
 			delete(state.SeriesDone, id)
+			state.skip("series", id)
 			continue
 		}
 		state.Series[id] = storedSeries(item.value.series)
@@ -653,6 +656,7 @@ func (e *Engine) refreshGroups(ctx context.Context, state *crawlState, ids map[i
 			delete(state.Groups, id)
 			delete(state.GroupSeries, id)
 			delete(state.GroupDone, id)
+			state.skip("group", id)
 			continue
 		}
 		state.Groups[id] = storedGroup(item.value.group)
@@ -796,7 +800,7 @@ func fetchAll[T any](ctx context.Context, limit int, ids []int, get func(context
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
-			case shoko.IsNotFound(err) || shoko.IsHidden(err):
+			case isMissing(err):
 				results[id] = fetched[T]{missing: true}
 			case err != nil:
 				if firstErr == nil {

@@ -444,6 +444,13 @@ func stableKey(fileID, episodeID int) string {
 	return "file:" + strconv.Itoa(fileID) + "/episode:" + strconv.Itoa(episodeID)
 }
 
+// KeyFileID returns the Shoko file ID in an entry's stable key, or 0.
+func KeyFileID(key string) int {
+	file, _, _ := strings.Cut(strings.TrimPrefix(key, "file:"), "/")
+	id, _ := strconv.Atoi(file)
+	return id
+}
+
 func safeRelativePath(value string) (string, bool) {
 	// Daily servers report paths with a leading slash and stable servers without
 	// one. Either way the path is relative to the managed folder.

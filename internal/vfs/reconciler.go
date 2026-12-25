@@ -759,6 +759,16 @@ func (r *Reconciler) ensureRoot(create bool) error {
 	return nil
 }
 
+// LinkKeysLocked returns the stable keys of the links the VFS has, while the
+// caller holds WithExclusive.
+func (r *Reconciler) LinkKeysLocked() ([]string, error) {
+	manifest, err := r.readManifest()
+	if err != nil {
+		return nil, err
+	}
+	return sortedKeys(manifest.Entries), nil
+}
+
 func (r *Reconciler) readManifest() (Manifest, error) {
 	if info, err := os.Lstat(r.manifestPath); err == nil {
 		if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
