@@ -94,19 +94,14 @@ type savedState struct {
 }
 
 // Syncer keeps an Index of the latest animap release. It checks the latest
-// release's tag when it starts and every Interval after, downloads a new
+// release's tag when it starts and every DefaultInterval after, downloads a new
 // release with its SHA-256 sidecar, checks both, and saves the last good copy
 // so a restart or a failed download keeps the mapping. Its zero value holds
 // no mapping and never syncs; NewSyncer gives one that does.
 type Syncer struct {
-	BaseURL       string
-	Repo          string
-	HTTP          *http.Client
-	Interval      time.Duration
-	RetryInterval time.Duration
-	MinAnime      int
-	Logf          func(format string, args ...any)
-	Now           func() time.Time
+	BaseURL  string
+	MinAnime int
+	Logf     func(format string, args ...any)
 
 	mu        sync.Mutex
 	index     *Index
@@ -120,11 +115,8 @@ type Syncer struct {
 // NewSyncer returns a Syncer for animap's GitHub releases.
 func NewSyncer() *Syncer {
 	return &Syncer{
-		BaseURL:       DefaultBaseURL,
-		Repo:          DefaultRepo,
-		Interval:      DefaultInterval,
-		RetryInterval: DefaultRetryInterval,
-		MinAnime:      DefaultMinAnime,
+		BaseURL:  DefaultBaseURL,
+		MinAnime: DefaultMinAnime,
 	}
 }
 
@@ -189,16 +181,6 @@ func (s *Syncer) Configure(enabled bool, dataPath, statePath string) {
 	go s.run(ctx)
 }
 
-// Stop stops syncing.
-func (s *Syncer) Stop() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.stopLocked()
-}
-
 func (s *Syncer) stopLocked() {
 	if s.cancel != nil {
 		s.cancel()
@@ -211,16 +193,13 @@ func (s *Syncer) run(ctx context.Context) {
 		s.logf("shokoanime: animap: not using the saved copy: %v", err)
 	}
 	for {
-		wait := s.Interval
+		wait := DefaultInterval
 		if err := s.Check(ctx); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			s.logf("shokoanime: animap: %v", err)
-			wait = s.RetryInterval
-		}
-		if wait <= 0 {
-			wait = DefaultInterval
+			wait = DefaultRetryInterval
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -236,13 +215,6 @@ func (s *Syncer) logf(format string, args ...any) {
 	if s.Logf != nil {
 		s.Logf(format, args...)
 	}
-}
-
-func (s *Syncer) now() time.Time {
-	if s.Now != nil {
-		return s.Now()
-	}
-	return time.Now()
 }
 
 // load reads the saved copy when no mapping is held, and checks it against
@@ -308,7 +280,7 @@ func (s *Syncer) Check(ctx context.Context) error {
 		return err
 	}
 	s.mu.Lock()
-	now := s.now()
+	now := time.Now()
 	if err != nil {
 		s.status.LastError, s.status.LastErrorAt = err.Error(), now
 	} else {
@@ -385,7 +357,7 @@ func (s *Syncer) check(ctx context.Context) error {
 	s.mu.Lock()
 	s.index, s.sha = index, got
 	s.status.Tag, s.status.Anime, s.status.GeneratedAt = tag, index.Anime(), index.GeneratedAt
-	s.status.FetchedAt = s.now()
+	s.status.FetchedAt = time.Now()
 	s.mu.Unlock()
 	s.logf("shokoanime: animap: using release %s (%d anime, built %s)", tag, index.Anime(), index.GeneratedAt.Format(time.DateOnly))
 	if dataPath != "" {
@@ -413,28 +385,14 @@ func (s *Syncer) savedCopyIs(tag string) bool {
 	return json.Unmarshal(data, &saved) == nil && saved.Tag == tag && saved.SHA256 != ""
 }
 
-func (s *Syncer) baseURL() string {
-	if s.BaseURL == "" {
-		return DefaultBaseURL
-	}
-	return strings.TrimRight(s.BaseURL, "/")
-}
-
-func (s *Syncer) repo() string {
-	if s.Repo == "" {
-		return DefaultRepo
-	}
-	return s.Repo
-}
-
 func (s *Syncer) downloadURL(tag, name string) string {
-	return s.baseURL() + "/" + s.repo() + "/releases/download/" + url.PathEscape(tag) + "/" + name
+	return s.BaseURL + "/" + DefaultRepo + "/releases/download/" + url.PathEscape(tag) + "/" + name
 }
 
 // latestTag reads the tag the latest release redirects to, which costs one
 // request and no download.
 func (s *Syncer) latestTag(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, s.baseURL()+"/"+s.repo()+"/releases/latest", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, s.BaseURL+"/"+DefaultRepo+"/releases/latest", nil)
 	if err != nil {
 		return "", err
 	}
@@ -460,9 +418,6 @@ func (s *Syncer) latestTag(ctx context.Context) (string, error) {
 }
 
 func (s *Syncer) client() *http.Client {
-	if s.HTTP != nil {
-		return s.HTTP
-	}
 	return &http.Client{Timeout: 5 * time.Minute, CheckRedirect: s.allowRedirect}
 }
 
@@ -473,7 +428,7 @@ func (s *Syncer) allowRedirect(req *http.Request, via []*http.Request) error {
 		return errors.New("too many redirects")
 	}
 	host := req.URL.Hostname()
-	if base, err := url.Parse(s.baseURL()); err == nil && req.URL.Host == base.Host && req.URL.Scheme == base.Scheme {
+	if base, err := url.Parse(s.BaseURL); err == nil && req.URL.Host == base.Host && req.URL.Scheme == base.Scheme {
 		return nil
 	}
 	if req.URL.Scheme == "https" && (host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com")) {

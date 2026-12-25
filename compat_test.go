@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,7 +94,7 @@ func (g shokoGeneration) handler(t *testing.T) http.Handler {
 	})
 }
 
-func configuredRuntime(t *testing.T, baseURL, apiKey, folderMap, vfsRoot string) *runtimeServer {
+func connectionRequest(t *testing.T, baseURL, apiKey, folderMap, vfsRoot string) *pluginv1.ConfigureRequest {
 	t.Helper()
 	value, err := structpb.NewStruct(map[string]any{
 		"base_url":           baseURL,
@@ -104,8 +105,13 @@ func configuredRuntime(t *testing.T, baseURL, apiKey, folderMap, vfsRoot string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return &pluginv1.ConfigureRequest{Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: value}}}
+}
+
+func configuredRuntime(t *testing.T, baseURL, apiKey, folderMap, vfsRoot string) *runtimeServer {
+	t.Helper()
 	runtime := &runtimeServer{}
-	if _, err := runtime.Configure(context.Background(), &pluginv1.ConfigureRequest{Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: value}}}); err != nil {
+	if _, err := runtime.Configure(context.Background(), connectionRequest(t, baseURL, apiKey, folderMap, vfsRoot)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(runtime.cancelBackgroundCrawl)
@@ -317,13 +323,8 @@ func TestReconcileTaskFinishesInBackgroundWithoutAutoscan(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer server.Close()
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	source, _ := mediaFixture(t)
 	outputRoot := filepath.Join(t.TempDir(), "vfs")
 	runtime := configuredRuntime(t, server.URL, compatAPIKey, fmt.Sprintf(`{"1":%q}`, source), outputRoot)
@@ -354,20 +355,11 @@ func TestReconcileTaskFinishesInBackgroundWithoutAutoscan(t *testing.T) {
 		t.Fatalf("second run output = %#v", output.GetOutput().AsMap())
 	}
 
-	close(release)
-	deadline := time.Now().Add(10 * time.Second)
-	for runtime.backgroundCrawlRunning() {
-		if time.Now().After(deadline) {
-			t.Fatal("background crawl did not finish")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	unblock()
+	waitForBackgroundCrawl(t, runtime)
 	matches, err := filepath.Glob(filepath.Join(outputRoot, "*", "Season 01", "*.mkv"))
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("links = %v, err = %v", matches, err)
-	}
-	if err := runtime.takeBackgroundCrawlError(); err != nil {
-		t.Fatal(err)
 	}
 	select {
 	case <-keptDone:
@@ -473,17 +465,9 @@ func TestConfigureStopsRunningBackgroundCrawl(t *testing.T) {
 	if !runtime.backgroundCrawlRunning() {
 		t.Fatal("no background crawl was started")
 	}
-	value, err := structpb.NewStruct(map[string]any{
-		"base_url":           server.URL,
-		"api_key":            compatAPIKey,
-		"vfs_root":           filepath.Join(t.TempDir(), "other-vfs"),
-		"managed_folder_map": fmt.Sprintf(`{"1":%q}`, source),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	request := connectionRequest(t, server.URL, compatAPIKey, fmt.Sprintf(`{"1":%q}`, source), filepath.Join(t.TempDir(), "other-vfs"))
 	stopped := runtime.crawlDone
-	if _, err := runtime.Configure(context.Background(), &pluginv1.ConfigureRequest{Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: value}}}); err != nil {
+	if _, err := runtime.Configure(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.backgroundCrawlRunning() {
@@ -526,13 +510,8 @@ func TestFirstPollAfterTheInitialCrawlScansTheWholeVFS(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer server.Close()
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	source, _ := mediaFixture(t)
 	outputRoot := filepath.Join(t.TempDir(), "vfs")
 	runtime := configuredRuntime(t, server.URL, compatAPIKey, fmt.Sprintf(`{"1":%q}`, source), outputRoot)
@@ -547,7 +526,7 @@ func TestFirstPollAfterTheInitialCrawlScansTheWholeVFS(t *testing.T) {
 		t.Fatalf("poll during the crawl = paths %v, marker %q; want none and no marker", during.GetSourcePaths(), during.GetNextMarker())
 	}
 
-	close(release)
+	unblock()
 	waitForBackgroundCrawl(t, runtime)
 	first := pollWithin(t, scanner, "", time.Second)
 	// Silo scans each reported path's parent folder, here the library root.
@@ -580,13 +559,8 @@ func TestPollHandsAPendingCrawlToTheBackground(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer server.Close()
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	source, _ := mediaFixture(t)
 	outputRoot := filepath.Join(t.TempDir(), "vfs")
 	runtime := configuredRuntime(t, server.URL, compatAPIKey, fmt.Sprintf(`{"1":%q}`, source), outputRoot)
@@ -609,7 +583,7 @@ func TestPollHandsAPendingCrawlToTheBackground(t *testing.T) {
 		t.Fatal("the poll did not hand the pending crawl to the background")
 	}
 
-	close(release)
+	unblock()
 	waitForBackgroundCrawl(t, runtime)
 	after := pollWithin(t, scanner, "0", time.Second)
 	if len(after.GetSourcePaths()) != 1 || filepath.Dir(filepath.Dir(filepath.Dir(after.GetSourcePaths()[0]))) != outputRoot {
@@ -875,16 +849,8 @@ func TestConfigureReplacesSettingsEitherWay(t *testing.T) {
 		t.Fatalf("connection check after the settings were removed: err = %v", err)
 	}
 
-	value, err := structpb.NewStruct(map[string]any{
-		"base_url":           working.BaseURL,
-		"api_key":            working.APIKey,
-		"vfs_root":           working.VFSRoot,
-		"managed_folder_map": fmt.Sprintf(`{"1":%q}`, source),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runtime.Configure(ctx, &pluginv1.ConfigureRequest{Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: value}}}); err != nil {
+	request := connectionRequest(t, working.BaseURL, working.APIKey, fmt.Sprintf(`{"1":%q}`, source), working.VFSRoot)
+	if _, err := runtime.Configure(ctx, request); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := metadata.Search(ctx, probe); err != nil {

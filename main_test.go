@@ -21,7 +21,7 @@ import (
 
 func TestMetadataSearchUsesLogicalPathToken(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("apikey") != "secret" {
+		if r.Header.Get("apikey") != "key" {
 			t.Fatalf("apikey = %q", r.Header.Get("apikey"))
 		}
 		if r.URL.Path != "/api/v3/Series/7" {
@@ -30,16 +30,7 @@ func TestMetadataSearchUsesLogicalPathToken(t *testing.T) {
 		fmt.Fprint(w, `{"ids":{"id":7,"aniDB":100,"tmdb":{"show":[300]}},"name":"Clean Show","description":"Description","aniDB":{"id":100,"type":"TV","airDate":"2014-07-06"}}`)
 	}))
 	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt := &runtimeServer{client: client, reconciler: reconciler}
-	serverUnderTest := &metadataServer{runtime: rt}
+	serverUnderTest := showMetadataServer(t, server)
 	providerIDs, err := structpb.NewStruct(map[string]any{"_filepath": "/vfs/Clean Show [Shoko Series=7]/Season 01/Episode.mkv"})
 	if err != nil {
 		t.Fatal(err)
@@ -79,15 +70,7 @@ func TestMetadataGetSeriesPrefersTypedGroupOverEpisodeFileToken(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverUnderTest := &metadataServer{runtime: &runtimeServer{client: client, reconciler: reconciler}}
+	serverUnderTest := showMetadataServer(t, server)
 	response, err := serverUnderTest.GetMetadata(context.Background(), &pluginv1.GetMetadataRequest{
 		ItemType:   "series",
 		ProviderId: "group:5",
@@ -111,15 +94,7 @@ func TestMetadataGetEpisodeUsesFilePathToken(t *testing.T) {
 		fmt.Fprint(w, `{"ids":{"id":42,"parentSeries":7,"aniDB":9001},"name":"Episode one","description":"Overview","aniDB":{"id":9001,"animeID":100,"type":"Episode","episodeNumber":1}}`)
 	}))
 	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverUnderTest := &metadataServer{runtime: &runtimeServer{client: client, reconciler: reconciler}}
+	serverUnderTest := showMetadataServer(t, server)
 	response, err := serverUnderTest.GetMetadata(context.Background(), &pluginv1.GetMetadataRequest{
 		ItemType: "episode",
 		FilePath: "/vfs/Show/Season 01/Episode [Shoko Series=7] [Shoko Episode=42] [Shoko File=9].mkv",
@@ -140,15 +115,7 @@ func TestMetadataGetEpisodeUsesTypedProviderIDFallback(t *testing.T) {
 		fmt.Fprint(w, `{"ids":{"id":42,"parentSeries":7},"name":"Episode one","aniDB":{"type":"Episode","episodeNumber":1}}`)
 	}))
 	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverUnderTest := &metadataServer{runtime: &runtimeServer{client: client, reconciler: reconciler}}
+	serverUnderTest := showMetadataServer(t, server)
 	response, err := serverUnderTest.GetMetadata(context.Background(), &pluginv1.GetMetadataRequest{
 		ItemType:   "episode",
 		ProviderId: "episode:42",
@@ -159,19 +126,6 @@ func TestMetadataGetEpisodeUsesTypedProviderIDFallback(t *testing.T) {
 	if response.GetItem().GetTitle() != "Episode one" {
 		t.Fatalf("item = %#v", response)
 	}
-}
-
-func TestManifestAdvertisesScanSource(t *testing.T) {
-	manifest, err := loadManifest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, capability := range manifest.GetCapabilities() {
-		if capability.GetType() == "scan_source.v1" && capability.GetId() == "shoko" {
-			return
-		}
-	}
-	t.Fatalf("scan_source.v1 capability missing from manifest: %#v", manifest.GetCapabilities())
 }
 
 // Silo builds the Add-source flow from this descriptor: without it the flow
@@ -188,6 +142,9 @@ func TestManifestDescribesTheScanSource(t *testing.T) {
 	for _, capability := range manifest.GetCapabilities() {
 		if capability.GetType() != "scan_source.v1" {
 			continue
+		}
+		if capability.GetId() != "shoko" {
+			t.Fatalf("scan source ID = %q, want shoko", capability.GetId())
 		}
 		descriptor, _ := capability.GetMetadata().AsMap()["scan_source"].(map[string]any)
 		modes, _ := descriptor["delivery_modes"].([]any)
@@ -293,19 +250,21 @@ func TestImagePathForStableServers(t *testing.T) {
 	}
 }
 
-func TestResolveShokoImagePathForStableServers(t *testing.T) {
+func TestImageURLForStableServers(t *testing.T) {
 	const base = "http://shoko:8111"
-	if got, want := resolveShokoImagePath("image/AniDB/Poster/123", base), base+"/api/v3/Image/AniDB/Poster/123"; got != want {
+	cfg := config.Connection{BaseURL: base}
+	runtime := &runtimeServer{}
+	if got, want := runtime.imageURL(context.Background(), cfg, "image/AniDB/Poster/123"), base+"/api/v3/Image/AniDB/Poster/123"; got != want {
 		t.Fatalf("resolved = %q, want %q", got, want)
 	}
 	for _, path := range []string{"image/AniDB/Poster", "image/AniDB/Poster/0", "image/AniDB/Poster/1/x", "image/../Poster/1", "image/AniDB/Poster/1?apikey=x", "image/AniDB/../1"} {
-		if got := resolveShokoImagePath(path, base); got != "" {
-			t.Errorf("resolveShokoImagePath(%q) = %q, want empty", path, got)
+		if got := runtime.imageURL(context.Background(), cfg, path); got != "" {
+			t.Errorf("imageURL(%q) = %q, want empty", path, got)
 		}
 	}
 }
 
-func TestResolveShokoImagePathStrict(t *testing.T) {
+func TestImageURLStrict(t *testing.T) {
 	const (
 		base = "http://shoko:8111"
 		uuid = "9f8c7d6e-5b4a-4c3d-8e2f-1a0b9c8d7e6f"
@@ -331,8 +290,8 @@ func TestResolveShokoImagePathStrict(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := resolveShokoImagePath(tt.path, tt.base); got != tt.want {
-				t.Fatalf("resolveShokoImagePath(%q, %q) = %q, want %q", tt.path, tt.base, got, tt.want)
+			if got := (&runtimeServer{}).imageURL(context.Background(), config.Connection{BaseURL: tt.base}, tt.path); got != tt.want {
+				t.Fatalf("imageURL(%q) with base %q = %q, want %q", tt.path, tt.base, got, tt.want)
 			}
 		})
 	}
@@ -453,7 +412,7 @@ const groupWithImagesFixture = `{
 
 func TestGetImagesSeriesAndGroup(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("apikey") != "secret" {
+		if r.Header.Get("apikey") != "key" {
 			t.Fatalf("apikey = %q", r.Header.Get("apikey"))
 		}
 		switch r.URL.Path {
@@ -466,15 +425,7 @@ func TestGetImagesSeriesAndGroup(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverUnderTest := &metadataServer{runtime: &runtimeServer{client: client, reconciler: reconciler}}
+	serverUnderTest := showMetadataServer(t, server)
 
 	providerIDs, err := structpb.NewStruct(map[string]any{"shoko_series": "7"})
 	if err != nil {

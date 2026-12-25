@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -24,7 +25,6 @@ const recordSeparator = 0x1e
 
 const (
 	messageInvocation = 1
-	messagePing       = 6
 	messageClose      = 7
 )
 
@@ -49,8 +49,6 @@ type Config struct {
 	Query url.Values
 	// Header is sent with the negotiate request and the WebSocket upgrade.
 	Header http.Header
-	// HTTPClient sends the negotiate request.
-	HTTPClient *http.Client
 }
 
 // Invocation is a hub method the server called on the client.
@@ -75,10 +73,7 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
 		return nil, errors.New("signalr: base URL must be an http or https URL")
 	}
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
-	}
+	httpClient := &http.Client{Timeout: 30 * time.Second}
 	hub := *base
 	hub.Path = strings.TrimRight(base.Path, "/") + cfg.HubPath
 	query := url.Values{}
@@ -108,9 +103,6 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 		return nil, fmt.Errorf("signalr: websocket config: %w", err)
 	}
 	wsConfig.Header = cfg.Header.Clone()
-	if wsConfig.Header == nil {
-		wsConfig.Header = http.Header{}
-	}
 	ws, err := wsConfig.DialContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("signalr: open websocket: %w", err)
@@ -128,10 +120,7 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 func negotiate(ctx context.Context, client *http.Client, hub url.URL, query url.Values, header http.Header) (string, error) {
 	target := hub
 	target.Path += "/negotiate"
-	negotiateQuery := url.Values{}
-	for key, values := range query {
-		negotiateQuery[key] = values
-	}
+	negotiateQuery := maps.Clone(query)
 	negotiateQuery.Set("negotiateVersion", "1")
 	target.RawQuery = negotiateQuery.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), nil)

@@ -81,9 +81,6 @@ func (s *liveStatus) takeDirty() bool {
 
 // report returns the status for the task output.
 func (s *liveStatus) report(pending int) map[string]any {
-	if s == nil {
-		return map[string]any{"enabled": false}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at := func(value time.Time) any {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -273,7 +274,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 		members := make([]any, 0)
 		order := append([]int(nil), f.memberOrder...)
 		for _, seriesID := range sortedKeys(f.seriesGroup) {
-			if !containsID(order, seriesID) {
+			if !slices.Contains(order, seriesID) {
 				order = append(order, seriesID)
 			}
 		}
@@ -446,35 +447,16 @@ func vfsLinks(t *testing.T, root string) []string {
 }
 
 func TestApplyUpdatesOnlyWhatShokoReportedChanged(t *testing.T) {
-	sourceRoot := filepath.Join(t.TempDir(), "source")
-	outputRoot := filepath.Join(t.TempDir(), "vfs")
-	for _, name := range []string{"a.mkv", "b.mkv"} {
-		if err := os.MkdirAll(sourceRoot, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(sourceRoot, name), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	fake := &fakeShoko{
 		files:       map[int]fakeFile{9: {path: "a.mkv", series: 7, episode: 42}},
 		seriesGroup: map[int]int{7: 3},
 		episodes:    map[int][2]int{42: {7, 1}},
-		requests:    make(map[string]int),
 	}
-	server := httptest.NewServer(http.HandlerFunc(fake.handler))
-	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: outputRoot, AllowedSourceRoots: []string{sourceRoot}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: sourceRoot}})
-	if err != nil {
-		t.Fatal(err)
+	engine, outputRoot := newSweepEngine(t, fake)
+	for _, name := range []string{"a.mkv", "b.mkv"} {
+		if err := os.WriteFile(filepath.Join(engine.managedFolderMap[1], name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx := context.Background()
 
@@ -513,7 +495,7 @@ func TestApplyUpdatesOnlyWhatShokoReportedChanged(t *testing.T) {
 	if got := vfsLinks(t, outputRoot); len(got) != 2 {
 		t.Fatalf("links after new file = %v", got)
 	}
-	paths, _, err := reconciler.PollChanges(ctx, "1")
+	paths, _, err := engine.reconciler.PollChanges(ctx, "1")
 	if err != nil || len(paths) != 1 || !strings.Contains(paths[0], "[Shoko File=10]") {
 		t.Fatalf("journal after new file = %v, %v", paths, err)
 	}
@@ -551,16 +533,13 @@ func TestApplyUpdatesOnlyWhatShokoReportedChanged(t *testing.T) {
 	}
 
 	// The snapshot survives a restart.
-	restarted, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: sourceRoot}})
+	restarted := restartedEngine(t, engine)
+	view, err := restarted.View()
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := restarted.SnapshotData(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snapshot.Files) != 1 || snapshot.Files[0].ID != 10 {
-		t.Fatalf("snapshot files after restart = %#v", snapshot.Files)
+	if len(view.Snapshot.Files) != 1 || view.Snapshot.Files[0].ID != 10 {
+		t.Fatalf("snapshot files after restart = %#v", view.Snapshot.Files)
 	}
 
 	// A crawl that has started but not committed is applied to first.
@@ -587,35 +566,16 @@ func changedLinks(outcome Outcome) int {
 // out of its lists, so the VFS leaves it out too instead of failing the
 // update, which would otherwise be retried forever.
 func TestApplyDropsWhatShokoNowHides(t *testing.T) {
-	sourceRoot := filepath.Join(t.TempDir(), "source")
-	outputRoot := filepath.Join(t.TempDir(), "vfs")
-	if err := os.MkdirAll(sourceRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"a.mkv", "b.mkv"} {
-		if err := os.WriteFile(filepath.Join(sourceRoot, name), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	fake := &fakeShoko{
 		files:       map[int]fakeFile{9: {path: "a.mkv", series: 7, episode: 42}, 10: {path: "b.mkv", series: 8, episode: 43}},
 		seriesGroup: map[int]int{7: 3, 8: 4},
 		episodes:    map[int][2]int{42: {7, 1}, 43: {8, 1}},
-		requests:    make(map[string]int),
 	}
-	server := httptest.NewServer(http.HandlerFunc(fake.handler))
-	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: outputRoot, AllowedSourceRoots: []string{sourceRoot}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: sourceRoot}})
-	if err != nil {
-		t.Fatal(err)
+	engine, outputRoot := newSweepEngine(t, fake)
+	for _, name := range []string{"a.mkv", "b.mkv"} {
+		if err := os.WriteFile(filepath.Join(engine.managedFolderMap[1], name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx := context.Background()
 	if outcome, err := engine.Step(ctx, 0); err != nil || !outcome.Complete {
@@ -636,32 +596,13 @@ func TestApplyDropsWhatShokoNowHides(t *testing.T) {
 }
 
 func TestApplyKeepsTheVFSWhileShokosAPIIsOff(t *testing.T) {
-	sourceRoot := filepath.Join(t.TempDir(), "source")
-	outputRoot := filepath.Join(t.TempDir(), "vfs")
-	if err := os.MkdirAll(sourceRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sourceRoot, "a.mkv"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	fake := &fakeShoko{
 		files:       map[int]fakeFile{9: {path: "a.mkv", series: 7, episode: 42}},
 		seriesGroup: map[int]int{7: 3},
 		episodes:    map[int][2]int{42: {7, 1}},
-		requests:    make(map[string]int),
 	}
-	server := httptest.NewServer(http.HandlerFunc(fake.handler))
-	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: outputRoot, AllowedSourceRoots: []string{sourceRoot}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: sourceRoot}})
-	if err != nil {
+	engine, outputRoot := newSweepEngine(t, fake)
+	if err := os.WriteFile(filepath.Join(engine.managedFolderMap[1], "a.mkv"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -677,7 +618,7 @@ func TestApplyKeepsTheVFSWhileShokosAPIIsOff(t *testing.T) {
 	// for an item it does not have: the update fails and is retried instead
 	// of removing everything it read.
 	fake.update(func() { fake.apiOff = true })
-	_, err = engine.Apply(ctx, Changes{Files: []int{9}, Series: []int{7}, Groups: []int{3}})
+	_, err := engine.Apply(ctx, Changes{Files: []int{9}, Series: []int{7}, Groups: []int{3}})
 	if !shoko.IsRouteMissing(err) || !strings.Contains(err.Error(), "APIv3") {
 		t.Fatalf("Apply while APIv3 is off = %v, want a missing-route error naming APIv3", err)
 	}
@@ -731,32 +672,16 @@ func TestApplyWithOtherSettingsNeedsACrawl(t *testing.T) {
 }
 
 func TestApplyReadsAgainWhenAnotherCommitLandsMeanwhile(t *testing.T) {
-	sourceRoot := filepath.Join(t.TempDir(), "source")
-	outputRoot := filepath.Join(t.TempDir(), "vfs")
-	if err := os.MkdirAll(sourceRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"a.mkv", "b.mkv", "c.mkv"} {
-		if err := os.WriteFile(filepath.Join(sourceRoot, name), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	fake := &fakeShoko{
 		files:       map[int]fakeFile{9: {path: "a.mkv", series: 7, episode: 42}},
 		seriesGroup: map[int]int{7: 3},
 		episodes:    map[int][2]int{42: {7, 1}, 43: {7, 2}, 44: {7, 3}},
-		requests:    make(map[string]int),
 	}
-	server := httptest.NewServer(http.HandlerFunc(fake.handler))
-	defer server.Close()
-	client, _ := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: outputRoot, AllowedSourceRoots: []string{sourceRoot}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: sourceRoot}})
-	if err != nil {
-		t.Fatal(err)
+	engine, outputRoot := newSweepEngine(t, fake)
+	for _, name := range []string{"a.mkv", "b.mkv", "c.mkv"} {
+		if err := os.WriteFile(filepath.Join(engine.managedFolderMap[1], name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx := context.Background()
 	if _, err := engine.Step(ctx, 0); err != nil {
@@ -778,20 +703,18 @@ func TestApplyReadsAgainWhenAnotherCommitLandsMeanwhile(t *testing.T) {
 	if got := vfsLinks(t, outputRoot); len(got) != 3 {
 		t.Fatalf("Apply dropped the crawl's commit: links = %v", got)
 	}
-	snapshot, err := engine.SnapshotData(ctx)
-	if err != nil || len(snapshot.Files) != 3 {
-		t.Fatalf("snapshot files = %d, %v", len(snapshot.Files), err)
+	view, err := engine.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Snapshot.Files) != 3 {
+		t.Fatalf("snapshot files = %d", len(view.Snapshot.Files))
 	}
 }
 
 // Shoko's order of a group's series decides their season numbers, so a
 // group read again must keep it, not sort it.
 func TestApplyKeepsShokosSeasonOrder(t *testing.T) {
-	sourceRoot := filepath.Join(t.TempDir(), "source")
-	outputRoot := filepath.Join(t.TempDir(), "vfs")
-	if err := os.MkdirAll(sourceRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	fake := &fakeShoko{
 		files: map[int]fakeFile{
 			9:  {path: "a.mkv", series: 7, episode: 42},
@@ -801,19 +724,8 @@ func TestApplyKeepsShokosSeasonOrder(t *testing.T) {
 		episodes:    map[int][2]int{42: {7, 1}, 43: {8, 1}},
 		// Series 8 is the group's first season.
 		memberOrder: []int{8, 7},
-		requests:    make(map[string]int),
 	}
-	server := httptest.NewServer(http.HandlerFunc(fake.handler))
-	defer server.Close()
-	client, _ := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: outputRoot, AllowedSourceRoots: []string{sourceRoot}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: sourceRoot}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine, outputRoot := newSweepEngine(t, fake)
 	ctx := context.Background()
 	if _, err := engine.Step(ctx, 0); err != nil {
 		t.Fatal(err)
@@ -840,33 +752,20 @@ func TestApplyKeepsShokosSeasonOrder(t *testing.T) {
 // still sync theme songs; the theme sync used to stop at the step's deadline,
 // so on a slow share it never ran and theme pairs were never saved.
 func TestCommitSyncsThemesAfterTheStepBudget(t *testing.T) {
-	media := t.TempDir()
-	outputRoot := filepath.Join(t.TempDir(), "vfs")
-	show := filepath.Join(media, "Show")
-	for _, name := range []string{"01.mkv", "theme.mp3"} {
-		if err := os.MkdirAll(show, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(show, name), []byte(name), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	fake := &fakeShoko{
 		files:       map[int]fakeFile{9: {path: "Show/01.mkv", series: 7, episode: 42}},
 		seriesGroup: map[int]int{7: 3},
 		episodes:    map[int][2]int{42: {7, 1}},
-		requests:    make(map[string]int),
 	}
-	server := httptest.NewServer(http.HandlerFunc(fake.handler))
-	defer server.Close()
-	client, _ := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: outputRoot, AllowedSourceRoots: []string{media}})
-	if err != nil {
+	engine, _ := newSweepEngine(t, fake)
+	show := filepath.Join(engine.managedFolderMap[1], "Show")
+	if err := os.MkdirAll(show, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: media}})
-	if err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"01.mkv", "theme.mp3"} {
+		if err := os.WriteFile(filepath.Join(show, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx := context.Background()
 	// A step with under 1.5 seconds left fetches everything but leaves the

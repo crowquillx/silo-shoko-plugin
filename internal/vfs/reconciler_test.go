@@ -16,13 +16,8 @@ func TestReconcileCreatesAndRemovesOwnedLeafLink(t *testing.T) {
 	root := t.TempDir()
 	source := t.TempDir()
 	media := filepath.Join(source, "episode.mkv")
-	if err := os.WriteFile(media, []byte("fixture"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := NewReconciler(Config{Root: root, AllowedSourceRoots: []string{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	touch(t, media)
+	reconciler := newReconciler(t, root, source)
 	plan := topology.Plan{Entries: []topology.Entry{{StableKey: "file:9/episode:42", LogicalPath: "Show/Season 01/Episode.mkv", TargetPath: media}}}
 	if _, err := reconciler.Reconcile(context.Background(), plan, false); err != nil {
 		t.Fatal(err)
@@ -43,10 +38,7 @@ func TestReconcileCreatesAndRemovesOwnedLeafLink(t *testing.T) {
 func TestReconcileDryRunDoesNotCreateOutputRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "new-root")
 	source := t.TempDir()
-	reconciler, err := NewReconciler(Config{Root: root, AllowedSourceRoots: []string{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	reconciler := newReconciler(t, root, source)
 	plan := topology.Plan{Entries: []topology.Entry{{StableKey: "file:1/episode:1", LogicalPath: "Show/Episode.mkv", TargetPath: filepath.Join(source, "episode.mkv")}}}
 	result, err := reconciler.Reconcile(context.Background(), plan, true)
 	if err != nil {
@@ -67,19 +59,14 @@ func TestChangeJournalReplaysAfterRestart(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "vfs")
 	source := t.TempDir()
 	media := filepath.Join(source, "episode.mkv")
-	if err := os.WriteFile(media, []byte("fixture"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	touch(t, media)
 	plan := topology.Plan{Entries: []topology.Entry{{
 		StableKey:   "file:9/episode:42",
 		LogicalPath: "Show/Season 01/Episode.mkv",
 		TargetPath:  media,
 	}}}
 
-	reconciler, err := NewReconciler(Config{Root: root, AllowedSourceRoots: []string{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	reconciler := newReconciler(t, root, source)
 	if _, err := reconciler.Reconcile(context.Background(), plan, true); err != nil {
 		t.Fatal(err)
 	}
@@ -106,10 +93,7 @@ func TestChangeJournalReplaysAfterRestart(t *testing.T) {
 
 	// A newly-created reconciler must read the same journal and replay from the
 	// old cursor; the journal is not process memory.
-	restarted, err := NewReconciler(Config{Root: root, AllowedSourceRoots: []string{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := newReconciler(t, root, source)
 	replayed, next, err := restarted.PollChanges(context.Background(), "0")
 	if err != nil {
 		t.Fatal(err)
@@ -130,13 +114,8 @@ func TestReconcileMovesChangedLogicalPathAndJournalsBothPaths(t *testing.T) {
 	root := t.TempDir()
 	source := t.TempDir()
 	media := filepath.Join(source, "episode.mkv")
-	if err := os.WriteFile(media, []byte("fixture"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := NewReconciler(Config{Root: root, AllowedSourceRoots: []string{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	touch(t, media)
+	reconciler := newReconciler(t, root, source)
 	first := topology.Plan{Entries: []topology.Entry{{StableKey: "file:9/episode:42", LogicalPath: "Old/Episode.mkv", TargetPath: media}}}
 	second := topology.Plan{Entries: []topology.Entry{{StableKey: "file:9/episode:42", LogicalPath: "New/Episode.mkv", TargetPath: media}}}
 	if _, err := reconciler.Reconcile(context.Background(), first, false); err != nil {
@@ -166,13 +145,8 @@ func TestPollChangesReportsMarkersItCannotUse(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "vfs")
 	source := t.TempDir()
 	media := filepath.Join(source, "episode.mkv")
-	if err := os.WriteFile(media, []byte("fixture"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := NewReconciler(Config{Root: root, AllowedSourceRoots: []string{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	touch(t, media)
+	reconciler := newReconciler(t, root, source)
 	ctx := context.Background()
 	for _, marker := range []string{"not-a-marker", "-1", "1.5", "1"} {
 		if _, _, err := reconciler.PollChanges(ctx, marker); !errors.Is(err, ErrUnusableMarker) {
@@ -202,17 +176,12 @@ func TestNewReconcilerRejectsOverlappingRoots(t *testing.T) {
 }
 
 func link(key, logical, target string) topology.Entry {
-	return topology.Entry{StableKey: key, LogicalPath: logical, TargetPath: target, SourcePath: target, Kind: topology.KindEpisode}
+	return topology.Entry{StableKey: key, LogicalPath: logical, TargetPath: target}
 }
 
 func touch(t *testing.T, path string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, path, "")
 }
 
 func newReconciler(t *testing.T, root string, sources ...string) *Reconciler {

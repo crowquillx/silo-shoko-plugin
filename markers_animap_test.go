@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"slices"
 	"testing"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
@@ -57,7 +58,7 @@ func animapView() *reconcile.View {
 			group = 2
 		}
 		view.Plan.Entries = append(view.Plan.Entries, topology.Entry{
-			Kind: topology.KindEpisode, ShokoFileID: b.file, ShokoGroupID: group, ShokoSeriesID: b.series,
+			ShokoFileID: b.file, ShokoGroupID: group, ShokoSeriesID: b.series,
 			ShokoEpisodeID: episodeID, SeasonNumber: b.season, EpisodeNumber: b.number,
 		})
 	}
@@ -187,13 +188,8 @@ func TestFetchMarkersMovieFromAnimap(t *testing.T) {
 	}
 	lookups := f.lookups()
 	want := []string{"details=true&tmdb_id=777", "details=true&tvdb_id=1234", "details=true&tvdb_id=5678"}
-	if len(lookups) != len(want) {
-		t.Fatalf("lookups = %v", lookups)
-	}
-	for i := range want {
-		if lookups[i] != want[i] {
-			t.Fatalf("lookups = %v, want %v", lookups, want)
-		}
+	if !slices.Equal(lookups, want) {
+		t.Fatalf("lookups = %v, want %v", lookups, want)
 	}
 }
 

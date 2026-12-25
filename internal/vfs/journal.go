@@ -167,24 +167,17 @@ func (r *Reconciler) PollChangesLocked(ctx context.Context, marker string) ([]st
 func (r *Reconciler) CurrentMarker(ctx context.Context) (string, error) {
 	var marker string
 	err := r.WithExclusive(ctx, func(locked *Reconciler) error {
-		var err error
-		marker, err = locked.CurrentMarkerLocked(ctx)
-		return err
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		state, err := locked.readJournal()
+		if err != nil {
+			return err
+		}
+		marker = formatMarker(state.last)
+		return nil
 	})
 	return marker, err
-}
-
-// CurrentMarkerLocked returns the journal tail while the caller holds
-// WithExclusive.
-func (r *Reconciler) CurrentMarkerLocked(ctx context.Context) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	state, err := r.readJournal()
-	if err != nil {
-		return "", err
-	}
-	return formatMarker(state.last), nil
 }
 
 // Root returns the cleaned configured VFS root.
@@ -195,19 +188,9 @@ func (r *Reconciler) Root() string {
 	return r.config.Root
 }
 
-// EnsureRootLocked creates and validates the configured output root while the
-// caller holds WithExclusive. Resumable crawls use it before persisting their
-// state; dry-run callers should continue to use Reconcile instead.
-func (r *Reconciler) EnsureRootLocked() error {
-	if r == nil {
-		return ErrUnsafeRoot
-	}
-	return r.ensureRoot(true)
-}
-
-// EnsureRoot creates and validates the configured output root. It is intended
-// for real crawl callers before they acquire the persistent lock; dry-run
-// callers must not invoke it.
+// EnsureRoot creates and validates the configured output root. Real crawls
+// call it before they acquire the persistent lock, and again while holding it
+// before persisting their state; dry-run callers must not invoke it.
 func (r *Reconciler) EnsureRoot() error {
 	if r == nil {
 		return ErrUnsafeRoot
@@ -237,9 +220,6 @@ func (r *Reconciler) appendJournal(paths []string) error {
 		return err
 	}
 	unique := uniquePaths(paths)
-	if len(unique) == 0 {
-		return nil
-	}
 
 	var data bytes.Buffer
 	sequence := state.last
@@ -358,9 +338,6 @@ func uniquePaths(paths []string) []string {
 	result := make([]string, 0, len(paths))
 	seen := make(map[string]struct{}, len(paths))
 	for _, path := range paths {
-		if strings.TrimSpace(path) == "" {
-			continue
-		}
 		path = filepath.Clean(path)
 		if _, exists := seen[path]; exists {
 			continue

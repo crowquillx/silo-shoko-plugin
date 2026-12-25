@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -71,18 +72,6 @@ const (
 	Lands
 )
 
-func (s Statement) String() string {
-	switch s {
-	case Unstated:
-		return "unstated"
-	case Nowhere:
-		return "nowhere"
-	case Lands:
-		return "lands"
-	}
-	return fmt.Sprintf("Statement(%d)", uint8(s))
-}
-
 // Placement is one TheTVDB episode an AniDB episode lands on.
 type Placement struct {
 	Series  int
@@ -120,7 +109,6 @@ type Index struct {
 	rows         []row
 	sharedTVDB   map[tvdbEpisode]struct{}
 	sharedMovies map[int32]struct{}
-	runs         int
 }
 
 type tvdbEpisode struct {
@@ -154,14 +142,6 @@ func (x *Index) Anime() int {
 		return 0
 	}
 	return len(x.rows)
-}
-
-// Runs returns how many runs of episodes the index holds.
-func (x *Index) Runs() int {
-	if x == nil {
-		return 0
-	}
-	return x.runs
 }
 
 // Episode reads where episode number of kind of the AniDB anime lands, by
@@ -294,7 +274,7 @@ func Parse(r io.Reader) (*Index, error) {
 			return nil, invalid("read member: %v", err)
 		}
 		name, _ := token.(string)
-		at := memberIndex(name)
+		at := slices.Index(topMembers, name)
 		if position == -1 && name != "version" {
 			return nil, invalid("the first member is %q, not version", name)
 		}
@@ -364,7 +344,6 @@ func Parse(r io.Reader) (*Index, error) {
 					return nil, invalid("anime %d is out of order", parsed.anidb)
 				}
 				countLandings(parsed, tvdbCounts, movieCounts)
-				x.runs += len(parsed.runs)
 				x.rows = append(x.rows, parsed)
 			}
 			if err := expectDelim(dec, ']'); err != nil {
@@ -410,15 +389,6 @@ func Parse(r io.Reader) (*Index, error) {
 		}
 	}
 	return x, nil
-}
-
-func memberIndex(name string) int {
-	for i, member := range topMembers {
-		if member == name {
-			return i
-		}
-	}
-	return -1
 }
 
 func expectDelim(dec *json.Decoder, want json.Delim) error {

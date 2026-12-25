@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -206,15 +207,7 @@ func (s *watchSyncServer) ListRemoteState(ctx context.Context, req *pluginv1.Wat
 }
 
 func requestsWatchedState(kinds []pluginv1.WatchSyncRemoteStateKind) bool {
-	if len(kinds) == 0 {
-		return true
-	}
-	for _, kind := range kinds {
-		if kind == pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_WATCHED {
-			return true
-		}
-	}
-	return false
+	return len(kinds) == 0 || slices.Contains(kinds, pluginv1.WatchSyncRemoteStateKind_WATCH_SYNC_REMOTE_STATE_KIND_WATCHED)
 }
 
 type skipReason int

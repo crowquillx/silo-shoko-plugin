@@ -6,14 +6,14 @@ package vfs
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -126,7 +126,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, plan topology.Plan, dryRun b
 	var result Result
 	err := r.WithExclusive(ctx, func(locked *Reconciler) error {
 		var err error
-		result, err = locked.ReconcileLocked(ctx, plan, dryRun)
+		result, err = locked.ReconcileLockedWith(ctx, plan, dryRun, ReconcileOptions{})
 		return err
 	})
 	return result, err
@@ -153,7 +153,6 @@ func (r *Reconciler) WithExclusive(ctx context.Context, fn func(*Reconciler) err
 	return fn(r)
 }
 
-// ReconcileLocked applies a plan while the caller holds WithExclusive.
 // ReconcileOptions tune a reconcile.
 type ReconcileOptions struct {
 	// TrustUnchanged skips checking links the manifest already has with the
@@ -164,11 +163,7 @@ type ReconcileOptions struct {
 	TrustUnchanged bool
 }
 
-func (r *Reconciler) ReconcileLocked(ctx context.Context, plan topology.Plan, dryRun bool) (Result, error) {
-	return r.ReconcileLockedWith(ctx, plan, dryRun, ReconcileOptions{})
-}
-
-// ReconcileLockedWith is ReconcileLocked with options.
+// ReconcileLockedWith applies a plan while the caller holds WithExclusive.
 func (r *Reconciler) ReconcileLockedWith(ctx context.Context, plan topology.Plan, dryRun bool, options ReconcileOptions) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -376,7 +371,7 @@ func (r *Reconciler) validatePlan(plan topology.Plan, trusted Manifest) (map[str
 		dir := filepath.Dir(entry.TargetPath)
 		folders[dir] = append(folders[dir], i)
 	}
-	dirs := sortedKeys(folders)
+	dirs := slices.Sorted(maps.Keys(folders))
 	parallel(len(dirs), func(n int) {
 		for _, i := range folders[dirs[n]] {
 			targets[i], errs[i] = validator.validate(plan.Entries[i].TargetPath)
@@ -618,9 +613,7 @@ func (r *Reconciler) writeLink(item ManifestItem, previous *ManifestItem, dirs v
 		if err := ensureParents(r.config.Root, parent); err != nil {
 			return err
 		}
-		if dirs != nil {
-			dirs[parent] = struct{}{}
-		}
+		dirs[parent] = struct{}{}
 	}
 	relativeTarget, err := filepath.Rel(parent, item.TargetPath)
 	if err != nil {
@@ -652,8 +645,7 @@ func (r *Reconciler) writeLink(item ManifestItem, previous *ManifestItem, dirs v
 		return fmt.Errorf("vfs: inspect %q: %w", item.LogicalPath, err)
 	}
 
-	digest := sha256.Sum256([]byte(item.LogicalPath + "\x00" + item.TargetPath))
-	tmpFile, err := os.CreateTemp(filepath.Dir(linkPath), ".shokoanime-link-"+hex.EncodeToString(digest[:8])+"-*")
+	tmpFile, err := os.CreateTemp(filepath.Dir(linkPath), ".shokoanime-link-*")
 	if err != nil {
 		return fmt.Errorf("vfs: create temporary link: %w", err)
 	}
@@ -874,9 +866,6 @@ func ensureParents(root, targetDir string) error {
 	}
 	current := root
 	for _, part := range strings.Split(relative, string(filepath.Separator)) {
-		if part == "" || part == "." {
-			continue
-		}
 		current = filepath.Join(current, part)
 		info, err := os.Lstat(current)
 		if os.IsNotExist(err) {

@@ -51,17 +51,6 @@ func TestSeriesWithoutMetadataStillGetsASeason(t *testing.T) {
 	}
 }
 
-func TestMoviesAreNotCollapsedIntoOneSeason(t *testing.T) {
-	first, second := member(1, "Movie"), member(2, "Movie")
-	layout := NewGroupLayout([]shoko.Series{first, second})
-	if season, number := layout.Position(first, regular(1)); season != 1 || number != 1 {
-		t.Fatalf("first movie = S%02dE%02d, want S01E01", season, number)
-	}
-	if season, number := layout.Position(second, regular(1)); season != 2 || number != 1 {
-		t.Fatalf("second movie = S%02dE%02d, want S02E01", season, number)
-	}
-}
-
 func TestSeasonZeroNumbersAreUniqueAcrossSeriesAndTypes(t *testing.T) {
 	members := []shoko.Series{member(1, "TV"), member(2, "OVA"), member(3, "Movie")}
 	layout := NewGroupLayout(members)

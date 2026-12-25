@@ -40,9 +40,8 @@ type Config struct {
 	// MaxDelay bounds how long a batch can wait while events keep arriving.
 	MaxDelay time.Duration
 	// RetryDelay is how long work a handler returned waits before it is tried
-	// again. It doubles with each failure in a row, up to MaxRetryDelay.
-	RetryDelay    time.Duration
-	MaxRetryDelay time.Duration
+	// again. It doubles with each failure in a row, up to defaultMaxRetry.
+	RetryDelay time.Duration
 	// Logf reports connection problems.
 	Logf func(format string, args ...any)
 	// OnEvent, if set, is called for every event Shoko sends.
@@ -123,12 +122,11 @@ type Watcher struct {
 	config  Config
 	handler Handler
 
-	mu        sync.Mutex
-	pending   Batch
-	first     time.Time
-	last      time.Time
-	wake      chan struct{}
-	connected bool
+	mu      sync.Mutex
+	pending Batch
+	first   time.Time
+	last    time.Time
+	wake    chan struct{}
 	// failures counts the Apply calls in a row that returned work to retry,
 	// and notBefore is when that work may be tried again.
 	failures  int
@@ -146,9 +144,6 @@ func New(config Config, handler Handler) *Watcher {
 	if config.RetryDelay <= 0 {
 		config.RetryDelay = defaultRetry
 	}
-	if config.MaxRetryDelay < config.RetryDelay {
-		config.MaxRetryDelay = max(defaultMaxRetry, config.RetryDelay)
-	}
 	if config.Logf == nil {
 		config.Logf = func(string, ...any) {}
 	}
@@ -158,13 +153,6 @@ func New(config Config, handler Handler) *Watcher {
 		}
 	}
 	return &Watcher{config: config, handler: handler, wake: make(chan struct{}, 1)}
-}
-
-// Connected reports whether the watcher is connected to Shoko now.
-func (w *Watcher) Connected() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.connected
 }
 
 // Run listens until ctx ends, reconnecting with backoff when the connection
@@ -221,8 +209,6 @@ func (w *Watcher) listen(ctx context.Context, reconnect bool, onConnect func()) 
 		return err
 	}
 	defer stream.Close()
-	w.setConnected(true)
-	defer w.setConnected(false)
 	onConnect()
 	if reconnect {
 		w.config.Logf("shokoanime: reconnected to Shoko events")
@@ -255,12 +241,6 @@ func (w *Watcher) listen(ctx context.Context, reconnect bool, onConnect func()) 
 	}
 }
 
-func (w *Watcher) setConnected(value bool) {
-	w.mu.Lock()
-	w.connected = value
-	w.mu.Unlock()
-}
-
 func (w *Watcher) add(batch Batch) {
 	now := time.Now()
 	w.mu.Lock()
@@ -286,9 +266,9 @@ func (w *Watcher) requeue(retry Batch) {
 		w.failures, w.notBefore = 0, time.Time{}
 		return
 	}
-	delay := w.config.MaxRetryDelay
+	delay := defaultMaxRetry
 	if w.failures < 16 {
-		delay = min(w.config.RetryDelay<<w.failures, w.config.MaxRetryDelay)
+		delay = min(w.config.RetryDelay<<w.failures, defaultMaxRetry)
 	}
 	w.failures++
 	w.notBefore = now.Add(delay)

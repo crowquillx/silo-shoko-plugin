@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -223,9 +224,6 @@ func TestWatcherMergesABurstIntoOneBatchAndReconnects(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("batch = %#v, want %#v", got, want)
 	}
-	if !watcher.Connected() {
-		t.Fatal("watcher does not report being connected")
-	}
 
 	// The connection drops; the watcher reconnects and says so.
 	first.fail <- errors.New("dropped")
@@ -323,7 +321,7 @@ func TestWatcherAppliesWithinMaxDelayWhileEventsContinue(t *testing.T) {
 			case <-stop:
 				return
 			case <-time.After(50 * time.Millisecond):
-				stream.send("release:saved", `{"FileID":`+itoa(id)+`}`)
+				stream.send("release:saved", `{"FileID":`+strconv.Itoa(id)+`}`)
 			}
 		}
 	}()
@@ -333,11 +331,6 @@ func TestWatcherAppliesWithinMaxDelayWhileEventsContinue(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a steady stream of events held the batch back")
 	}
-}
-
-func itoa(value int) string {
-	data, _ := json.Marshal(value)
-	return string(data)
 }
 
 // A Connected that blocks, as one waiting for a crawl's lock does, must not

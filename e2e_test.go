@@ -70,24 +70,8 @@ func TestEndToEndFixtureReconcileAndScanJournal(t *testing.T) {
 	}))
 	defer server.Close()
 
-	configValue, err := structpb.NewStruct(map[string]any{
-		"base_url":           server.URL,
-		"api_key":            apiKey,
-		"vfs_root":           outputRoot,
-		"managed_folder_map": fmt.Sprintf(`{"1":%q}`, sourceRoot),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	runtime := &runtimeServer{}
-	t.Cleanup(runtime.cancelBackgroundCrawl)
-	t.Cleanup(func() { waitForThemeSync(t, runtime) })
-	if _, err := runtime.Configure(context.Background(), &pluginv1.ConfigureRequest{
-		Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: configValue}},
-	}); err != nil {
-		t.Fatalf("configure runtime: %v", err)
-	}
+	folderMap := fmt.Sprintf(`{"1":%q}`, sourceRoot)
+	runtime := configuredRuntime(t, server.URL, apiKey, folderMap, outputRoot)
 	scheduled := &scheduledTaskServer{runtime: runtime}
 	scanner := &scanSourceServer{runtime: runtime}
 
@@ -178,14 +162,7 @@ func TestEndToEndFixtureReconcileAndScanJournal(t *testing.T) {
 	// A fresh runtime/reconciler instance replays the same committed journal
 	// window, proving that the marker is backed by VFS state rather than process
 	// memory.
-	restarted := &runtimeServer{}
-	t.Cleanup(restarted.cancelBackgroundCrawl)
-	t.Cleanup(func() { waitForThemeSync(t, restarted) })
-	if _, err := restarted.Configure(context.Background(), &pluginv1.ConfigureRequest{
-		Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: configValue}},
-	}); err != nil {
-		t.Fatalf("configure restarted runtime: %v", err)
-	}
+	restarted := configuredRuntime(t, server.URL, apiKey, folderMap, outputRoot)
 	replayedResponse, err := (&scanSourceServer{runtime: restarted}).PollChanges(context.Background(), &pluginv1.PollChangesRequest{
 		CapabilityId: "shoko",
 		Marker:       initial.GetNextMarker(),

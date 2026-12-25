@@ -21,16 +21,6 @@ type AdminConfig struct {
 	APIKey  string
 }
 
-// Enabled reports whether both settings are present.
-func (c AdminConfig) Enabled() bool {
-	return strings.TrimSpace(c.BaseURL) != "" && strings.TrimSpace(c.APIKey) != ""
-}
-
-// Validate checks the settings without contacting Silo.
-func (c AdminConfig) Validate() error {
-	return Config{BaseURL: c.BaseURL, APIKey: c.APIKey, ProfileID: "-"}.Validate()
-}
-
 // Admin asks one Silo server to refresh items.
 type Admin struct {
 	config AdminConfig
@@ -42,19 +32,11 @@ type Admin struct {
 	profile   string
 }
 
-// NewAdmin returns an admin client. A nil httpClient uses a default with a
-// request timeout that does not follow redirects, so the API key is never sent
-// to another host.
-func NewAdmin(config AdminConfig, httpClient *http.Client) *Admin {
+// NewAdmin returns an admin client.
+func NewAdmin(config AdminConfig) *Admin {
 	config.BaseURL = strings.TrimRight(strings.TrimSpace(config.BaseURL), "/")
 	config.APIKey = strings.TrimSpace(config.APIKey)
-	if httpClient == nil {
-		httpClient = &http.Client{
-			Timeout:       requestTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-	}
-	return &Admin{config: config, http: httpClient}
+	return &Admin{config: config, http: defaultHTTPClient()}
 }
 
 // Library is one Silo library and the folders it scans.

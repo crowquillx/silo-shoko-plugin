@@ -119,7 +119,7 @@ func TestStepResumesFromPersistentStateAndPollReplaysAfterRestart(t *testing.T) 
 // batch must run, not just the first.
 func TestStepFetchesEveryEpisodeMissingFromSeriesListing(t *testing.T) {
 	const fileCount = 25
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	engine, _ := newEngineFor(t, func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/api/v3")
 		switch {
 		case path == "/ManagedFolder":
@@ -148,21 +148,7 @@ func TestStepFetchesEveryEpisodeMissingFromSeriesListing(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := t.TempDir()
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: source}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	outcome, err := engine.Step(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +160,7 @@ func TestStepFetchesEveryEpisodeMissingFromSeriesListing(t *testing.T) {
 
 // A failed commit must not leave a snapshot that every later poll re-commits.
 func TestStepDropsSnapshotAfterFailedCommit(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	engine, root := newEngineFor(t, func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/api/v3")
 		switch path {
 		case "/ManagedFolder":
@@ -188,26 +174,12 @@ func TestStepDropsSnapshotAfterFailedCommit(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	source, root := t.TempDir(), filepath.Join(t.TempDir(), "vfs")
+	})
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// A regular file where the show's folder belongs breaks the only link.
 	if err := os.WriteFile(filepath.Join(root, "S (2020)"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: root, AllowedSourceRoots: []string{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: source}})
-	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := engine.Step(context.Background(), 0); err == nil {
@@ -224,7 +196,7 @@ func TestStepDropsSnapshotAfterFailedCommit(t *testing.T) {
 
 // Shoko's listing order decides season numbers, so the crawl must not re-sort it.
 func TestStepKeepsShokoGroupOrder(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	engine, _ := newEngineFor(t, func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/api/v3")
 		switch path {
 		case "/ManagedFolder":
@@ -242,21 +214,7 @@ func TestStepKeepsShokoGroupOrder(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := t.TempDir()
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{source}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: source}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	outcome, err := engine.Step(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)

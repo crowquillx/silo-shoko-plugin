@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -148,10 +150,7 @@ func (c *Client) resolve(endpoint string, query url.Values) string {
 func (c *Client) resolvePath(path string, query url.Values) string {
 	u := *c.baseURL
 	u.Path = strings.TrimRight(c.baseURL.Path, "/") + path
-	u.RawQuery = ""
-	if query != nil {
-		u.RawQuery = query.Encode()
-	}
+	u.RawQuery = query.Encode()
 	return u.String()
 }
 
@@ -345,12 +344,6 @@ func (c *Client) WatchedEpisodesPage(ctx context.Context, page, size int) ([]Epi
 	return result.List, result.Total, nil
 }
 
-func (c *Client) Version(ctx context.Context) (VersionSet, error) {
-	var result VersionSet
-	err := c.get(ctx, "/Init/Version", nil, &result)
-	return result, err
-}
-
 // ManagedFolders lists the server's folders. See withFolderRoute for how the
 // server's folder API is detected.
 func (c *Client) ManagedFolders(ctx context.Context) ([]ManagedFolder, error) {
@@ -402,9 +395,6 @@ func (c *Client) setFolderRoute(route string) {
 }
 
 func (c *Client) FilesForManagedFolder(ctx context.Context, folderID int) ([]File, error) {
-	if folderID < 1 {
-		return nil, errors.New("shoko: managed folder ID must be positive")
-	}
 	return readPages(ctx, c, fileListWorkers, math.MaxInt, func(page int) ([]File, int, error) {
 		return c.FilesForManagedFolderPage(ctx, folderID, page)
 	})
@@ -732,7 +722,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 	seriesResult := make(map[int]Series, len(seriesIDs))
 	episodeResult := make(map[int]Episode)
 	var resultMu sync.Mutex
-	if err := c.parallel(ctx, sortedIDs(seriesIDs), func(id int) error {
+	if err := c.parallel(ctx, slices.Sorted(maps.Keys(seriesIDs)), func(id int) error {
 		series, err := c.Series(ctx, id)
 		if err != nil {
 			return err
@@ -782,7 +772,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 			}
 		}
 	}
-	if err := c.parallel(ctx, sortedIDs(parentIDs), func(id int) error {
+	if err := c.parallel(ctx, slices.Sorted(maps.Keys(parentIDs)), func(id int) error {
 		series, err := c.Series(ctx, id)
 		if err != nil {
 			return err
@@ -803,7 +793,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 	}
 	groupResult := make(map[int]Group, len(groupIDs))
 	groupSeriesResult := make(map[int][]int, len(groupIDs))
-	if err := c.parallel(ctx, sortedIDs(groupIDs), func(id int) error {
+	if err := c.parallel(ctx, slices.Sorted(maps.Keys(groupIDs)), func(id int) error {
 		group, err := c.Group(ctx, id)
 		if err != nil {
 			return err
@@ -847,9 +837,6 @@ func (c *Client) parallel(ctx context.Context, ids []int, fn func(int) error) er
 func (c *Client) parallelBy(ctx context.Context, workers int, ids []int, fn func(int) error) error {
 	if len(ids) == 0 {
 		return nil
-	}
-	if workers < 1 {
-		workers = defaultConcurrency
 	}
 	if workers > len(ids) {
 		workers = len(ids)
@@ -896,15 +883,6 @@ func (c *Client) parallelBy(ctx context.Context, workers int, ids []int, fn func
 	errMu.Lock()
 	defer errMu.Unlock()
 	return firstErr
-}
-
-func sortedIDs(values map[int]struct{}) []int {
-	ids := make([]int, 0, len(values))
-	for id := range values {
-		ids = append(ids, id)
-	}
-	sort.Ints(ids)
-	return ids
 }
 
 func decodePage[T any](raw json.RawMessage) ([]T, int, error) {

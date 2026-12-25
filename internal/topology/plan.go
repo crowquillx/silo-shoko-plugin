@@ -18,37 +18,24 @@ import (
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 )
 
-type Mode string
-
 // AniDBAnimeMarker carries the series' AniDB anime ID in each link name, so
 // other plugins, such as Theme Songs, can identify the anime of a season from
 // its files. It is a contract: keep the format stable.
 const AniDBAnimeMarker = "[AniDB Anime=%d]"
 
-const ModeAniDB Mode = "anidb"
-
 type Policy struct {
-	Mode              Mode
 	VFSRoot           string
 	ManagedFolderMap  map[int]string
 	IncludeIgnored    bool
 	IncludeVariations bool
 }
 
-type Kind string
-
-const (
-	KindEpisode Kind = "episode"
-)
-
 type Entry struct {
 	StableKey   string `json:"stable_key"`
 	LogicalPath string `json:"logical_path"`
 	TargetPath  string `json:"target_path"`
-	SourcePath  string `json:"source_path"`
 	// SourceRoot is the mapped managed-folder root the target is under.
 	SourceRoot     string `json:"source_root,omitempty"`
-	Kind           Kind   `json:"kind"`
 	ShokoFileID    int    `json:"shoko_file_id"`
 	ShokoGroupID   int    `json:"shoko_group_id,omitempty"`
 	ShokoSeriesID  int    `json:"shoko_series_id"`
@@ -72,12 +59,6 @@ type Plan struct {
 }
 
 func (p Policy) Validate() error {
-	if p.Mode == "" {
-		p.Mode = ModeAniDB
-	}
-	if p.Mode != ModeAniDB {
-		return fmt.Errorf("topology: unsupported mode %q", p.Mode)
-	}
 	if p.VFSRoot == "" || !filepath.IsAbs(p.VFSRoot) {
 		return errors.New("topology: vfs root must be absolute")
 	}
@@ -141,9 +122,7 @@ func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.Fil
 	skipCovered := file.IsVariation && !policy.IncludeVariations
 	location, ok, diagnostic := chooseLocation(file, policy.ManagedFolderMap)
 	if !ok {
-		if diagnostic.Message != "" {
-			plan.Diagnostics = append(plan.Diagnostics, diagnostic)
-		}
+		plan.Diagnostics = append(plan.Diagnostics, diagnostic)
 		return
 	}
 	relative, safe := safeRelativePath(location.RelativePath)
@@ -230,14 +209,6 @@ func newSeriesGroups(snapshot shoko.Snapshot) map[int]int {
 		}
 	}
 	return groups
-}
-
-func completeAirDate(series shoko.Series) (time.Time, bool) {
-	if series.AniDB == nil {
-		return time.Time{}, false
-	}
-	date, err := time.Parse("2006-01-02", series.AniDB.AirDate)
-	return date, err == nil
 }
 
 // chooseLocation picks the location of a file that its links lead to: one in a
@@ -342,9 +313,7 @@ func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series
 		StableKey:      stableKey(file.ID, episodeID),
 		LogicalPath:    filepath.Join(seriesSegment, fmt.Sprintf("Season %02d", season), cleanSegment(name)),
 		TargetPath:     target,
-		SourcePath:     target,
 		SourceRoot:     filepath.Clean(sourceRoot),
-		Kind:           KindEpisode,
 		ShokoFileID:    file.ID,
 		ShokoGroupID:   groupID,
 		ShokoSeriesID:  seriesID,
@@ -368,17 +337,12 @@ func groupYear(snapshot shoko.Snapshot, group shoko.Group, groupID int, current 
 	}
 	earliest := time.Time{}
 	hasEarliest := false
-	seen := make(map[int]struct{}, len(snapshot.GroupSeries[groupID]))
 	for _, memberID := range snapshot.GroupSeries[groupID] {
-		if _, duplicate := seen[memberID]; duplicate {
-			continue
-		}
-		seen[memberID] = struct{}{}
 		member, ok := snapshot.Series[memberID]
 		if !ok {
 			continue
 		}
-		date, complete := completeAirDate(member)
+		date, complete := member.AniDB.CompleteAirDate()
 		if complete && (!hasEarliest || date.Before(earliest)) {
 			earliest, hasEarliest = date, true
 		}

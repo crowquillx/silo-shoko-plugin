@@ -7,17 +7,28 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-func TestDecodeConnection(t *testing.T) {
-	value, err := structpb.NewStruct(map[string]any{
+// decodeWith decodes a working connection with the settings in extra added or
+// replaced.
+func decodeWith(t *testing.T, extra map[string]any) (Connection, error) {
+	t.Helper()
+	raw := map[string]any{
 		"base_url":           "http://shoko:8111",
 		"api_key":            "secret",
 		"vfs_root":           "/srv/silo/shoko-vfs",
 		"managed_folder_map": `{"1":"/media/anime"}`,
-	})
+	}
+	for key, value := range extra {
+		raw[key] = value
+	}
+	value, err := structpb.NewStruct(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := Decode([]*pluginv1.ConfigEntry{{Key: connectionKey, Value: value}})
+	return Decode([]*pluginv1.ConfigEntry{{Key: connectionKey, Value: value}})
+}
+
+func TestDecodeConnection(t *testing.T) {
+	cfg, err := decodeWith(t, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,34 +38,14 @@ func TestDecodeConnection(t *testing.T) {
 }
 
 func TestDecodeRejectsOverlappingRoots(t *testing.T) {
-	value, err := structpb.NewStruct(map[string]any{
-		"base_url":           "http://shoko:8111",
-		"api_key":            "secret",
-		"vfs_root":           "/media/anime/vfs",
-		"managed_folder_map": `{"1":"/media/anime"}`,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Decode([]*pluginv1.ConfigEntry{{Key: connectionKey, Value: value}}); err == nil {
+	if _, err := decodeWith(t, map[string]any{"vfs_root": "/media/anime/vfs"}); err == nil {
 		t.Fatal("overlapping roots were accepted")
 	}
 }
 
 func TestDecodePublicImageURL(t *testing.T) {
 	decode := func(imageURL string) (Connection, error) {
-		value, err := structpb.NewStruct(map[string]any{
-			"base_url":           "http://shoko:8111",
-			"image_mode":         "public_url",
-			"image_base_url":     imageURL,
-			"api_key":            "secret",
-			"vfs_root":           "/srv/silo/shoko-vfs",
-			"managed_folder_map": `{"1":"/media/anime"}`,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return Decode([]*pluginv1.ConfigEntry{{Key: connectionKey, Value: value}})
+		return decodeWith(t, map[string]any{"image_mode": "public_url", "image_base_url": imageURL})
 	}
 
 	if _, err := decode(""); err == nil {
@@ -75,24 +66,7 @@ func TestDecodePublicImageURL(t *testing.T) {
 }
 
 func TestDecodeImageModes(t *testing.T) {
-	decode := func(extra map[string]any) (Connection, error) {
-		raw := map[string]any{
-			"base_url":           "http://shoko:8111",
-			"api_key":            "secret",
-			"vfs_root":           "/srv/silo/shoko-vfs",
-			"managed_folder_map": `{"1":"/media/anime"}`,
-		}
-		for key, value := range extra {
-			raw[key] = value
-		}
-		value, err := structpb.NewStruct(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return Decode([]*pluginv1.ConfigEntry{{Key: connectionKey, Value: value}})
-	}
-
-	cfg, err := decode(nil)
+	cfg, err := decodeWith(t, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +81,7 @@ func TestDecodeImageModes(t *testing.T) {
 		"s3_access_key_id":     "key",
 		"s3_secret_access_key": "secret",
 	}
-	cfg, err = decode(s3)
+	cfg, err = decodeWith(t, s3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,33 +102,21 @@ func TestDecodeImageModes(t *testing.T) {
 		for key, value := range change {
 			broken[key] = value
 		}
-		if _, err := decode(broken); err == nil {
+		if _, err := decodeWith(t, broken); err == nil {
 			t.Fatalf("%s was accepted", name)
 		}
 	}
 }
 
 func TestDecodeLiveUpdatesAndSiloRefresh(t *testing.T) {
-	decode := func(extra map[string]any) (Connection, error) {
-		raw := map[string]any{
-			"base_url":           "http://shoko:8111",
-			"api_key":            "secret",
-			"vfs_root":           "/srv/silo/shoko-vfs",
-			"managed_folder_map": `{"1":"/media/anime"}`,
-		}
-		for key, value := range extra {
-			raw[key] = value
-		}
-		return decodeRaw(raw)
-	}
-	cfg, err := decode(nil)
+	cfg, err := decodeWith(t, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.LiveUpdates || cfg.SiloBaseURL != "" || cfg.SiloAPIKey != "" || cfg.IntroDBAPIKey != "" || cfg.ShortSeasonTitles || !cfg.Animap {
 		t.Fatalf("defaults = %#v", cfg)
 	}
-	cfg, err = decode(map[string]any{"live_updates": false, "silo_base_url": "http://silo:8080/", "silo_api_key": "sa_key", "introdb_api_key": " tidb_key ", "short_season_titles": true, "animap": false})
+	cfg, err = decodeWith(t, map[string]any{"live_updates": false, "silo_base_url": "http://silo:8080/", "silo_api_key": "sa_key", "introdb_api_key": " tidb_key ", "short_season_titles": true, "animap": false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +128,7 @@ func TestDecodeLiveUpdatesAndSiloRefresh(t *testing.T) {
 		{"silo_api_key": "sa_key"},
 		{"silo_base_url": "silo:8080", "silo_api_key": "sa_key"},
 	} {
-		if _, err := decode(extra); err == nil {
+		if _, err := decodeWith(t, extra); err == nil {
 			t.Fatalf("accepted %v", extra)
 		}
 	}

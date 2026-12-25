@@ -249,9 +249,6 @@ func decodeUntil(decoder *json.Decoder, open json.Delim, next func() error) erro
 }
 
 func saveState(path string, state *crawlState) error {
-	if state == nil {
-		return errors.New("reconcile: crawl state is nil")
-	}
 	state.Version = stateVersion
 	state.UpdatedAt = time.Now().UTC()
 	directory := filepath.Dir(path)

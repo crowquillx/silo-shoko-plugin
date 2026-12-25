@@ -482,7 +482,7 @@ func episodeRecord(season, number int, episode shoko.Episode) *pluginv1.EpisodeR
 		Overview:      sanitizeDescription(episode.Description),
 		StillPath:     episodeStill(episode.Images),
 		ProviderId:    fmt.Sprintf("episode:%d", episode.IDs.ID),
-		ProviderIds:   idsStruct(episodeIDs(episode)),
+		ProviderIds:   stringStruct(episodeIDs(episode)),
 	}
 	if episode.AniDB != nil {
 		record.AirDate = startDate(episode.AniDB.AirDate)

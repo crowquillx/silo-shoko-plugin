@@ -13,9 +13,20 @@ import (
 	"time"
 )
 
+func testClient(t *testing.T, apiKey string, handler http.Handler) *Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	client, err := NewClient(Config{BaseURL: server.URL, APIKey: apiKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func TestFilesForManagedFolderUsesAPIKeyAndPaginationShape(t *testing.T) {
 	var requests int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "test-key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("apikey") != "test-key" {
 			t.Fatalf("apikey header = %q", r.Header.Get("apikey"))
 		}
@@ -31,11 +42,6 @@ func TestFilesForManagedFolderUsesAPIKeyAndPaginationShape(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"total":1,"list":[{"id":9,"size":123,"locations":[{"id":3,"fileId":9,"managedFolderId":1,"relativePath":"Show/Episode.mkv","isAccessible":true}],"seriesIds":[]}]}`)
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "test-key"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	files, err := client.FilesForManagedFolder(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
@@ -62,8 +68,7 @@ func TestNewClientRejectsCredentialURL(t *testing.T) {
 }
 
 func TestSnapshotBuildsReferencedGraph(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "secret", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/api/v3/ManagedFolder":
@@ -78,11 +83,6 @@ func TestSnapshotBuildsReferencedGraph(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	snapshot, err := client.Snapshot(context.Background(), []int{1})
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func TestAnimeMetadataAirYear(t *testing.T) {
 
 func TestSnapshotFetchesDirectGroupMembersWithoutTheirEpisodes(t *testing.T) {
 	var unrelatedEpisodeRequests int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "secret", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v3/ManagedFolder":
@@ -141,12 +141,6 @@ func TestSnapshotFetchesDirectGroupMembersWithoutTheirEpisodes(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
-
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	snapshot, err := client.Snapshot(context.Background(), []int{1})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +160,7 @@ func TestSnapshotFetchesDirectGroupMembersWithoutTheirEpisodes(t *testing.T) {
 
 func TestFolderRouteFallsBackToImportFolderOnStableServers(t *testing.T) {
 	var managedRequests int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v3/ImportFolder":
 			fmt.Fprint(w, `[{"ID":3,"Name":"Anime","Path":"/anime/"}]`)
@@ -177,11 +171,6 @@ func TestFolderRouteFallsBackToImportFolderOnStableServers(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	folders, err := client.ManagedFolders(context.Background())
 	if err != nil {
@@ -207,18 +196,13 @@ func TestFolderRouteFallsBackToImportFolderOnStableServers(t *testing.T) {
 
 // A crawl resumed in a new process fetches a file page before listing folders.
 func TestFilePageDetectsRouteWithoutListingFolders(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v3/ImportFolder/3/File" {
 			http.NotFound(w, r)
 			return
 		}
 		fmt.Fprint(w, `{"Total":0,"List":[]}`)
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := client.FilesForManagedFolderPage(context.Background(), 3, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -226,18 +210,13 @@ func TestFilePageDetectsRouteWithoutListingFolders(t *testing.T) {
 
 func TestFolderRouteFollowsAServerUpgrade(t *testing.T) {
 	daily := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (daily && r.URL.Path == "/api/v3/ManagedFolder") || (!daily && r.URL.Path == "/api/v3/ImportFolder") {
 			fmt.Fprint(w, `[]`)
 			return
 		}
 		http.NotFound(w, r)
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := client.ManagedFolders(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -249,16 +228,11 @@ func TestFolderRouteFollowsAServerUpgrade(t *testing.T) {
 
 func TestFolderRouteReportsAuthFailureWithoutFallingBack(t *testing.T) {
 	var requests int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.ManagedFolders(context.Background())
+	_, err := client.ManagedFolders(context.Background())
 	var httpErr *HTTPError
 	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("err = %v", err)
@@ -269,13 +243,8 @@ func TestFolderRouteReportsAuthFailureWithoutFallingBack(t *testing.T) {
 }
 
 func TestFolderRouteExplainsAServerThatIsNotShoko(t *testing.T) {
-	server := httptest.NewServer(http.NotFoundHandler())
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.ManagedFolders(context.Background())
+	client := testClient(t, "key", http.NotFoundHandler())
+	_, err := client.ManagedFolders(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "check that the server URL") {
 		t.Fatalf("err = %v", err)
 	}
@@ -336,7 +305,7 @@ func TestNormalizedModelsSurviveRoundTrip(t *testing.T) {
 }
 
 func TestShowPostersReadsTheSeasonPostersList(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "test-key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/plugin/season-posters/show-posters" || r.Header.Get("apikey") != "test-key" {
 			t.Errorf("request = %s apikey=%q", r.URL.Path, r.Header.Get("apikey"))
 		}
@@ -346,11 +315,6 @@ func TestShowPostersReadsTheSeasonPostersList(t *testing.T) {
 			`{"key":"group:935","groupId":935,"mainSeriesId":104,"imageId":"44444444-4444-4444-8444-444444444444"},`+
 			`{"key":"series:4","groupId":null,"mainSeriesId":4,"imageId":"11111111-1111-4111-8111-111111111111"}]}`)
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "test-key"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	posters, err := client.ShowPosters(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -366,12 +330,7 @@ func TestShowPostersReadsTheSeasonPostersList(t *testing.T) {
 }
 
 func TestShowPostersWithoutThePlugin(t *testing.T) {
-	server := httptest.NewServer(http.NotFoundHandler())
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "test-key"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := testClient(t, "test-key", http.NotFoundHandler())
 	posters, err := client.ShowPosters(context.Background())
 	if err != nil || len(posters) != 0 {
 		t.Fatalf("posters = %#v, err = %v", posters, err)
@@ -379,7 +338,7 @@ func TestShowPostersWithoutThePlugin(t *testing.T) {
 }
 
 func TestImageDownloadsWithTheAPIKey(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "test-key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("apikey") != "test-key" || r.URL.Path != "/api/v3/Image/9f8c7d6e-5b4a-4c3d-8e2f-1a0b9c8d7e6f" {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -387,11 +346,6 @@ func TestImageDownloadsWithTheAPIKey(t *testing.T) {
 		w.Header().Set("Content-Type", "image/webp")
 		fmt.Fprint(w, "image bytes")
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "test-key"})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	data, contentType, err := client.Image(context.Background(), "9f8c7d6e-5b4a-4c3d-8e2f-1a0b9c8d7e6f")
 	if err != nil {
@@ -408,7 +362,7 @@ func TestImageDownloadsWithTheAPIKey(t *testing.T) {
 
 func TestMarkEpisodeWatchedAndCurrentUser(t *testing.T) {
 	var marked string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "user-key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("apikey") != "user-key" {
 			t.Fatalf("apikey header = %q", r.Header.Get("apikey"))
 		}
@@ -424,11 +378,6 @@ func TestMarkEpisodeWatchedAndCurrentUser(t *testing.T) {
 			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
 		}
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "user-key"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	user, err := client.CurrentUser(context.Background())
 	if err != nil || user.ID != 5 || user.Username != "tan" {
 		t.Fatalf("user = %+v, err = %v", user, err)
@@ -447,7 +396,7 @@ func TestMarkEpisodeWatchedAndCurrentUser(t *testing.T) {
 }
 
 func TestNotFoundTellsAMissingItemFromAMissingRoute(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := testClient(t, "key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v3/Series/1":
 			// How Shoko answers for an item it does not have.
@@ -465,14 +414,9 @@ func TestNotFoundTellsAMissingItemFromAMissingRoute(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "key"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
 
-	_, err = client.Series(ctx, 1)
+	_, err := client.Series(ctx, 1)
 	if !IsNotFound(err) || IsRouteMissing(err) {
 		t.Fatalf("missing series: IsNotFound = %v, IsRouteMissing = %v", IsNotFound(err), IsRouteMissing(err))
 	}

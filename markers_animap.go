@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -10,7 +11,6 @@ import (
 	"github.com/crowquillx/silo-shoko-plugin/internal/introdb"
 	"github.com/crowquillx/silo-shoko-plugin/internal/reconcile"
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
-	"github.com/crowquillx/silo-shoko-plugin/internal/topology"
 )
 
 // animapMarkerAlgorithm names the markers looked up where animap places the
@@ -90,9 +90,6 @@ func aniDBEpisodesIn(view *reconcile.View, req *pluginv1.FetchMarkersRequest, mo
 	}
 	var found []anidbEpisode
 	for _, entry := range view.Plan.Entries {
-		if entry.Kind != topology.KindEpisode {
-			continue
-		}
 		if !movie && (entry.SeasonNumber != season || entry.EpisodeNumber != number) {
 			continue
 		}
@@ -114,36 +111,18 @@ func aniDBEpisodesIn(view *reconcile.View, req *pluginv1.FetchMarkersRequest, mo
 		if !ok {
 			return nil
 		}
-		if !containsEpisode(found, ref) {
+		if !slices.Contains(found, ref) {
 			found = append(found, ref)
 		}
 	}
 	return found
 }
 
-func containsEpisode(values []anidbEpisode, value anidbEpisode) bool {
-	for _, existing := range values {
-		if existing == value {
-			return true
-		}
-	}
-	return false
-}
-
 // linksEpisode reports whether Shoko links the episode to the TMDB or TVDB
 // episode.
 func linksEpisode(episode shoko.Episode, tmdbEpisode, tvdbEpisode int) bool {
-	for _, id := range episode.IDs.TMDB.Episode {
-		if tmdbEpisode > 0 && id == tmdbEpisode {
-			return true
-		}
-	}
-	for _, id := range episode.IDs.TvDB {
-		if tvdbEpisode > 0 && id == tvdbEpisode {
-			return true
-		}
-	}
-	return false
+	return tmdbEpisode > 0 && slices.Contains(episode.IDs.TMDB.Episode, tmdbEpisode) ||
+		tvdbEpisode > 0 && slices.Contains(episode.IDs.TvDB, tvdbEpisode)
 }
 
 // anidbEpisodeOf names a Shoko episode as AniDB does: the series' AniDB

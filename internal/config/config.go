@@ -64,9 +64,6 @@ func Decode(entries []*pluginv1.ConfigEntry) (Connection, error) {
 		raw = entry.GetValue().AsMap()
 		break
 	}
-	if raw == nil {
-		return Connection{}, ErrNotConfigured
-	}
 	return decodeRaw(raw)
 }
 
@@ -90,9 +87,6 @@ func DecodeJSON(data []byte) (Connection, error) {
 var ErrNotConfigured = errors.New("shokoanime: connection config is required")
 
 func decodeRaw(raw map[string]any) (Connection, error) {
-	if raw == nil {
-		return Connection{}, ErrNotConfigured
-	}
 	if stringValue(raw, "base_url") == "" && stringValue(raw, "api_key") == "" && stringValue(raw, "vfs_root") == "" && stringValue(raw, "managed_folder_map") == "" {
 		return Connection{}, ErrNotConfigured
 	}

@@ -183,7 +183,7 @@ func newLiveFixture(t *testing.T) *liveFixture {
 		engine:     engine,
 		reconciler: reconciler,
 		client:     client,
-		admin:      silocatalog.NewAdmin(silocatalog.AdminConfig{BaseURL: siloServer.URL, APIKey: "sa_admin"}, nil),
+		admin:      silocatalog.NewAdmin(silocatalog.AdminConfig{BaseURL: siloServer.URL, APIKey: "sa_admin"}),
 		shows:      make(map[string]string),
 		folders:    make(map[string]showFolder),
 	}

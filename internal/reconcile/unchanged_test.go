@@ -83,11 +83,11 @@ func TestApplyWithNothingToChangeReadsAgainAfterAnotherCommit(t *testing.T) {
 	if _, err := engine.Apply(ctx, Changes{Files: []int{99999}, Groups: []int{1005}}); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := engine.SnapshotData(ctx)
+	view, err := engine.View()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name := snapshot.Groups[1005].Name; name != "Group 1005" {
+	if name := view.Snapshot.Groups[1005].Name; name != "Group 1005" {
 		t.Fatalf("group 1005 is %q, want the name Shoko has now", name)
 	}
 }
@@ -99,10 +99,7 @@ func TestApplyWithNothingToChangeAfterARestart(t *testing.T) {
 	fake := listedLibrary(6)
 	engine, root := crawled(t, fake)
 	ctx := context.Background()
-	restarted, err := New(Config{Client: engine.client, Reconciler: engine.reconciler, ManagedFolderMap: engine.managedFolderMap})
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := restartedEngine(t, engine)
 	if _, err := restarted.Apply(ctx, Changes{Series: []int{101}}); err != nil {
 		t.Fatal(err)
 	}

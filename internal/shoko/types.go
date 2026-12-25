@@ -18,17 +18,6 @@ import (
 	"time"
 )
 
-type Version struct {
-	Version        string `json:"version"`
-	Commit         string `json:"commit"`
-	ReleaseDate    string `json:"releaseDate"`
-	ReleaseChannel string `json:"releaseChannel"`
-}
-
-type VersionSet struct {
-	Server Version `json:"server"`
-}
-
 // User is a Shoko user account, as /User/Current returns it.
 type User struct {
 	ID       int    `json:"id"`
@@ -229,11 +218,9 @@ type Title struct {
 
 // Tag is one series tag from /Series/{id}/Tags.
 type Tag struct {
-	ID       int    `json:"id"`
-	ParentID *int   `json:"parentId"`
-	Name     string `json:"name"`
-	Weight   *int   `json:"weight"`
-	Source   string `json:"source"`
+	ID     int    `json:"id"`
+	Name   string `json:"name"`
+	Source string `json:"source"`
 }
 
 // Role is one cast or staff credit from /Series/{id}/Cast. RoleName is one of
@@ -279,14 +266,20 @@ type ContentRating struct {
 // Invalid or unavailable dates deliberately remain unknown instead of
 // manufacturing a year that could make Silo trust the wrong metadata match.
 func (m *AnimeMetadata) AirYear() int {
-	if m == nil {
-		return 0
-	}
-	date, err := time.Parse("2006-01-02", m.AirDate)
-	if err != nil {
+	date, ok := m.CompleteAirDate()
+	if !ok {
 		return 0
 	}
 	return date.Year()
+}
+
+// CompleteAirDate returns AirDate when it is a complete ISO date.
+func (m *AnimeMetadata) CompleteAirDate() (time.Time, bool) {
+	if m == nil {
+		return time.Time{}, false
+	}
+	date, err := time.Parse("2006-01-02", m.AirDate)
+	return date, err == nil
 }
 
 type Image struct {

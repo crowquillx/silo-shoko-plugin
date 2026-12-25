@@ -30,7 +30,7 @@ func TestLookupSendsTargetAndDecodesSegments(t *testing.T) {
 		fmt.Fprint(w, `{"group_duration_ms":1440000,"intro":[{"start_ms":null,"end_ms":90000,"confidence":0.9,"submission_count":3}],"credits":[{"start_ms":1300000,"end_ms":null}]}`)
 	}))
 	defer server.Close()
-	client := New(server.URL, "key", nil)
+	client := New(server.URL, "key")
 	target := Target{Param: "tmdb_id", ID: "45790", Episode: true, Season: 2, Number: 27}
 	media, err := client.Lookup(context.Background(), target, 1440000)
 	if err != nil {
@@ -59,7 +59,7 @@ func TestLookupJSONNotFoundIsNoMarkers(t *testing.T) {
 		fmt.Fprint(w, `{"error":"not found"}`)
 	}))
 	defer server.Close()
-	media, err := New(server.URL, "", nil).Lookup(context.Background(), Target{Param: "tvdb_id", ID: "1"}, 0)
+	media, err := New(server.URL, "").Lookup(context.Background(), Target{Param: "tvdb_id", ID: "1"}, 0)
 	if err != nil || media != nil {
 		t.Fatalf("media = %+v, err = %v", media, err)
 	}
@@ -70,7 +70,7 @@ func TestLookupPlainNotFoundIsAnError(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer server.Close()
-	if _, err := New(server.URL, "", nil).Lookup(context.Background(), Target{Param: "tvdb_id", ID: "1"}, 0); err == nil {
+	if _, err := New(server.URL, "").Lookup(context.Background(), Target{Param: "tvdb_id", ID: "1"}, 0); err == nil {
 		t.Fatal("a non-JSON 404 must not read as no markers")
 	}
 }
@@ -85,7 +85,7 @@ func TestLookupRateLimitPausesLookups(t *testing.T) {
 		fmt.Fprint(w, `{"code":"rate_limited"}`)
 	}))
 	defer server.Close()
-	client := New(server.URL, "", nil)
+	client := New(server.URL, "")
 	_, err := client.Lookup(context.Background(), Target{Param: "tvdb_id", ID: "1"}, 0)
 	var retry *RetryError
 	if !errors.As(err, &retry) || retry.RetryAfter != 30*time.Second {
@@ -109,7 +109,7 @@ func TestLookupTitleLimitDoesNotPauseOthers(t *testing.T) {
 		fmt.Fprint(w, `{}`)
 	}))
 	defer server.Close()
-	client := New(server.URL, "", nil)
+	client := New(server.URL, "")
 	_, err := client.Lookup(context.Background(), Target{Param: "tvdb_id", ID: "1"}, 0)
 	var retry *RetryError
 	if err == nil || errors.As(err, &retry) {
@@ -128,7 +128,7 @@ func TestLookupCloudflareBlockPauses(t *testing.T) {
 		fmt.Fprint(w, "<html>blocked</html>")
 	}))
 	defer server.Close()
-	_, err := New(server.URL, "", nil).Lookup(context.Background(), Target{Param: "tvdb_id", ID: "1"}, 0)
+	_, err := New(server.URL, "").Lookup(context.Background(), Target{Param: "tvdb_id", ID: "1"}, 0)
 	var retry *RetryError
 	if !errors.As(err, &retry) || retry.RetryAfter != blockedCooldown {
 		t.Fatalf("err = %v", err)
@@ -157,7 +157,7 @@ func TestConcurrentLookupsShareOneRequest(t *testing.T) {
 		fmt.Fprint(w, `{"intro":[{"end_ms":1000}]}`)
 	}))
 	defer server.Close()
-	client := New(server.URL, "", nil)
+	client := New(server.URL, "")
 	target := Target{Param: "tvdb_id", ID: "1", Episode: true, Season: 1, Number: 1}
 	errs := make(chan error, 5)
 	for range 5 {

@@ -48,7 +48,6 @@ type Config struct {
 	Prefix          string
 	AccessKeyID     string
 	SecretAccessKey string
-	HTTPClient      *http.Client
 }
 
 // Source downloads one image from Shoko.
@@ -110,9 +109,6 @@ func New(cfg Config, source Source) (*Store, error) {
 		// Silo waits on image resolution, so a failing bucket must not hold it
 		// up with long retries; Silo asks again later.
 		MaxRetries: 1,
-	}
-	if cfg.HTTPClient != nil {
-		options.Transport = cfg.HTTPClient.Transport
 	}
 	client, err := minio.New(endpoint.Host, options)
 	if err != nil {
