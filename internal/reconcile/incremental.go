@@ -1,9 +1,7 @@
 package reconcile
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -57,7 +55,8 @@ func (c *Changes) Merge(other Changes) {
 // SnapshotInfo describes the snapshot of the last committed crawl.
 type SnapshotInfo struct {
 	Exists bool
-	// CommittedAt is when the snapshot was last committed to the VFS.
+	// CommittedAt is when the snapshot was last committed to the VFS, or last
+	// found to match Shoko by a sweep.
 	CommittedAt time.Time
 }
 
@@ -66,7 +65,8 @@ type SnapshotInfo struct {
 type View struct {
 	Snapshot shoko.Snapshot
 	Plan     topology.Plan
-	// CommittedAt is when the snapshot was last committed to the VFS.
+	// CommittedAt is when the snapshot was last committed to the VFS, or last
+	// found to match Shoko by a sweep.
 	CommittedAt time.Time
 }
 
@@ -114,21 +114,68 @@ func (e *Engine) View() (*View, error) {
 		return nil, err
 	}
 	e.view = &View{Snapshot: snapshot, Plan: plan, CommittedAt: time.Unix(0, stamp.modified)}
-	e.viewStamp = stamp
+	e.viewStamp, e.viewManifest = stamp, fileStamp{}
 	return e.view, nil
 }
 
 // rememberView keeps the view of a snapshot that was just written, so it is
 // not read back from disk. The caller holds the VFS lock.
-func (e *Engine) rememberView(locked *vfs.Reconciler, state *crawlState, plan topology.Plan) {
+func (e *Engine) rememberView(locked *vfs.Reconciler, state *crawlState, plan topology.Plan, result vfs.Result) {
 	stamp, ok := stampFile(vfs.SnapshotPath(locked.Root()))
 	if !ok {
 		return
 	}
 	view := &View{Snapshot: stateSnapshot(state), Plan: plan, CommittedAt: time.Unix(0, stamp.modified)}
+	var manifest fileStamp
+	if len(result.Failures) == 0 {
+		manifest, _ = stampFile(vfs.ManifestPath(locked.Root()))
+	}
 	e.viewMu.Lock()
-	e.view, e.viewStamp, e.unusable = view, stamp, nil
+	e.view, e.viewStamp, e.viewManifest, e.unusable = view, stamp, manifest, nil
 	e.viewMu.Unlock()
+}
+
+// confirm dates the snapshot at path now without writing it again: state, read
+// from it, still matches Shoko, so a plugin that restarts soon need not crawl.
+// It returns false if the date could not be set. The caller holds the VFS lock
+// and has checked that the snapshot is the one in view.
+func (e *Engine) confirm(path string, state *crawlState) bool {
+	// Held throughout, or View could meet the new date first and read the
+	// whole file again.
+	e.viewMu.Lock()
+	defer e.viewMu.Unlock()
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil {
+		return false
+	}
+	stamp, ok := stampFile(path)
+	if !ok {
+		return false
+	}
+	// Others may be reading the old view.
+	view := *e.view
+	view.CommittedAt = time.Unix(0, stamp.modified)
+	e.view, e.viewStamp = &view, stamp
+	e.applyMu.Lock()
+	e.applyState, e.applyStamp = state, stamp
+	e.applyMu.Unlock()
+	return true
+}
+
+// settledPlan returns the plan of the snapshot on disk, and false unless this
+// process committed it without a failure and the VFS manifest is still the one
+// it wrote. Committing the same snapshot again would then change nothing. It
+// can otherwise, by trying a link that failed again or by planning with a newer
+// version of the plugin. The caller holds the VFS lock.
+func (e *Engine) settledPlan(locked *vfs.Reconciler) (topology.Plan, bool) {
+	snapshot, haveSnapshot := stampFile(vfs.SnapshotPath(locked.Root()))
+	manifest, haveManifest := stampFile(vfs.ManifestPath(locked.Root()))
+	e.viewMu.Lock()
+	defer e.viewMu.Unlock()
+	if !haveSnapshot || !haveManifest || e.view == nil || e.viewStamp != snapshot || e.viewManifest != manifest {
+		return topology.Plan{}, false
+	}
+	return e.view.Plan, true
 }
 
 // Snapshot reports whether a snapshot of a committed crawl exists for the
@@ -199,7 +246,7 @@ func (e *Engine) loadSnapshot(locked *vfs.Reconciler) (*crawlState, fileStamp, e
 // held up by a large batch. If another commit lands meanwhile, the changes
 // are read again on top of it.
 func (e *Engine) Apply(ctx context.Context, changes Changes) (Outcome, error) {
-	return e.update(ctx, func(state *crawlState) error {
+	return e.update(ctx, false, func(state *crawlState) error {
 		return e.refresh(ctx, state, changes)
 	})
 }
@@ -207,20 +254,24 @@ func (e *Engine) Apply(ctx context.Context, changes Changes) (Outcome, error) {
 // Sweep brings the snapshot up to date without being told what changed, for
 // changes Shoko sent no event for or sent while nobody was listening. It
 // reads the file list of every mapped folder and re-reads the files that
-// differ, then re-reads every group with its series, which covers renamed
-// groups and series and seasons that were added, removed or reordered. It
-// costs a fraction of a full crawl, and like Apply only touches the links
-// that change. Changes to the episodes of a series whose files did not change
-// are left to a full crawl. It fails as Apply does.
+// differ, then compares every group with its series, which covers renamed
+// groups and series and seasons that were added, removed or reordered. Groups
+// are compared with Shoko's lists where those can tell, and re-read where
+// they cannot. It costs a fraction of a full crawl, and like Apply only
+// touches the links that change. When nothing changed it writes nothing, and only
+// moves the snapshot's date.
+// Changes to the episodes of a series whose files did not change are left to a
+// full crawl. It fails as Apply does.
 func (e *Engine) Sweep(ctx context.Context) (Outcome, error) {
-	return e.update(ctx, func(state *crawlState) error {
+	return e.update(ctx, true, func(state *crawlState) error {
 		return e.sweep(ctx, state)
 	})
 }
 
 // update changes the snapshot with read, which reads Shoko without the VFS
-// lock held, and reconciles the VFS from it.
-func (e *Engine) update(ctx context.Context, read func(*crawlState) error) (Outcome, error) {
+// lock held, and reconciles the VFS from it. With skipUnchanged it leaves the
+// VFS and the snapshot's contents as they are when read changed nothing.
+func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*crawlState) error) (Outcome, error) {
 	if e == nil || e.client == nil || e.reconciler == nil {
 		return Outcome{}, errors.New("reconcile: engine is not configured")
 	}
@@ -238,9 +289,14 @@ func (e *Engine) update(ctx context.Context, read func(*crawlState) error) (Outc
 		if err != nil {
 			return Outcome{}, err
 		}
+		var before shoko.Snapshot
+		if skipUnchanged {
+			before = stateSnapshot(state)
+		}
 		if err := read(state); err != nil {
 			return Outcome{}, err
 		}
+		unchanged := skipUnchanged && sameSnapshot(before, stateSnapshot(state))
 		var outcome Outcome
 		stale := false
 		err = e.reconciler.WithExclusive(ctx, func(locked *vfs.Reconciler) error {
@@ -248,7 +304,18 @@ func (e *Engine) update(ctx context.Context, read func(*crawlState) error) (Outc
 				return err
 			}
 			path := vfs.SnapshotPath(locked.Root())
-			if current, ok := stampFile(path); !ok || current != base {
+			current, ok := stampFile(path)
+			if unchanged {
+				// What another commit wrote meanwhile stands: there is nothing
+				// here to add to it.
+				if plan, settled := e.settledPlan(locked); settled && (current != base || e.confirm(path, state)) {
+					outcome = e.progress(state)
+					outcome.Complete = true
+					outcome.Plan = plan
+					return nil
+				}
+			}
+			if !ok || current != base {
 				stale = true
 				return nil
 			}
@@ -264,7 +331,7 @@ func (e *Engine) update(ctx context.Context, read func(*crawlState) error) (Outc
 				e.applyState, e.applyStamp = state, stamp
 				e.applyMu.Unlock()
 			}
-			e.rememberView(locked, state, plan)
+			e.rememberView(locked, state, plan, result)
 			outcome = e.progress(state)
 			outcome.Complete = true
 			outcome.Plan = plan
@@ -386,9 +453,11 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 		case !still:
 			unlisted = append(unlisted, file.ID)
 			touch(file)
-		case !sameFile(file, current):
+		case !sameRecord(file, current):
 			touch(file)
 			touch(current)
+		default:
+			listed[file.ID] = file
 		}
 	}
 	for _, id := range order {
@@ -415,7 +484,11 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 	for _, id := range order {
 		state.Files = append(state.Files, listed[id])
 	}
-	if err := e.refreshGraph(ctx, state, seriesToFetch, sortedSet(groupSetOf(state))); err != nil {
+	groups, err := e.refreshListed(ctx, state)
+	if err != nil {
+		return err
+	}
+	if err := e.refreshGraph(ctx, state, seriesToFetch, groups); err != nil {
 		return err
 	}
 	// A series that no group lists any more has moved to a group the snapshot
@@ -440,15 +513,6 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 	return e.refreshGraph(ctx, state, moved, nil)
 }
 
-// sameFile reports whether two reads of a file say the same. They are compared
-// as stored, since a file from the snapshot has been through JSON, which does
-// not tell an empty list from a missing one.
-func sameFile(a, b shoko.File) bool {
-	left, leftErr := json.Marshal(a)
-	right, rightErr := json.Marshal(b)
-	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
-}
-
 // refreshGraph re-reads the given series and groups, then everything they
 // depend on that the snapshot does not have or that may have moved: the
 // groups the series left and joined, and episodes a file links to that are
@@ -467,7 +531,7 @@ func (e *Engine) refreshGraph(ctx context.Context, state *crawlState, seriesToFe
 				groupsToFetch[id] = struct{}{}
 			}
 		}
-		if err := e.refreshGroups(ctx, state, groupsToFetch); err != nil {
+		if err := e.refreshGroups(ctx, state, groupsToFetch, nil); err != nil {
 			return err
 		}
 		seriesToFetch = make(map[int]struct{})
@@ -557,7 +621,9 @@ func (e *Engine) refreshSeries(ctx context.Context, state *crawlState, ids map[i
 	return groups, nil
 }
 
-func (e *Engine) refreshGroups(ctx context.Context, state *crawlState, ids map[int]struct{}) error {
+// refreshGroups re-reads each group with its series, or only its series if
+// listed has the group.
+func (e *Engine) refreshGroups(ctx context.Context, state *crawlState, ids map[int]struct{}, listed map[int]shoko.Group) error {
 	pending := make([]int, 0, len(ids))
 	for id := range ids {
 		pending = append(pending, id)
@@ -568,9 +634,12 @@ func (e *Engine) refreshGroups(ctx context.Context, state *crawlState, ids map[i
 		series []shoko.Series
 	}
 	results, err := fetchAll(ctx, e.concurrency, pending, func(ctx context.Context, id int) (groupData, error) {
-		group, err := e.client.Group(ctx, id)
-		if err != nil {
-			return groupData{}, err
+		group, ok := listed[id]
+		if !ok {
+			var err error
+			if group, err = e.client.Group(ctx, id); err != nil {
+				return groupData{}, err
+			}
 		}
 		series, err := e.client.GroupSeries(ctx, id)
 		return groupData{group: group, series: series}, err

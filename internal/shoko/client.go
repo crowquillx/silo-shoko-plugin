@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -387,19 +388,9 @@ func (c *Client) FilesForManagedFolder(ctx context.Context, folderID int) ([]Fil
 	if folderID < 1 {
 		return nil, errors.New("shoko: managed folder ID must be positive")
 	}
-	var files []File
-	for page := 1; ; page++ {
-		pageFiles, total, err := c.FilesForManagedFolderPage(ctx, folderID, page)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, pageFiles...)
-		// A short page only ends the list when Shoko gave no total, since a
-		// server may cap pages below the size asked for.
-		if len(pageFiles) == 0 || (total > 0 && len(files) >= total) || (total <= 0 && len(pageFiles) < pageSize) {
-			return files, nil
-		}
-	}
+	return readPages(ctx, c, math.MaxInt, func(page int) ([]File, int, error) {
+		return c.FilesForManagedFolderPage(ctx, folderID, page)
+	})
 }
 
 // FilesForManagedFolderPage fetches one page so a caller can persist a
