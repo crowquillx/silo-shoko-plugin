@@ -233,12 +233,7 @@ func (c *Client) do(ctx context.Context, httpClient *http.Client, method, target
 		return errors.New("shoko: response exceeds 32 MiB limit")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		detail := strings.TrimSpace(string(body))
-		detail = strings.ReplaceAll(detail, c.apiKey, "[redacted]")
-		if len(detail) > 512 {
-			detail = detail[:512]
-		}
-		return &HTTPError{Endpoint: endpoint, StatusCode: response.StatusCode, Detail: detail}
+		return c.httpError(endpoint, response.StatusCode, body)
 	}
 	if dst == nil || len(bytes.TrimSpace(body)) == 0 || response.StatusCode == http.StatusNoContent {
 		return nil
@@ -247,6 +242,15 @@ func (c *Client) do(ctx context.Context, httpClient *http.Client, method, target
 		return fmt.Errorf("shoko: decode %s response: %w", endpoint, err)
 	}
 	return nil
+}
+
+func (c *Client) httpError(endpoint string, status int, body []byte) *HTTPError {
+	detail := strings.TrimSpace(string(body))
+	detail = strings.ReplaceAll(detail, c.apiKey, "[redacted]")
+	if len(detail) > 512 {
+		detail = detail[:512]
+	}
+	return &HTTPError{Endpoint: endpoint, StatusCode: status, Detail: detail}
 }
 
 // showPostersPath is the show poster list of the Season Posters Shoko plugin
@@ -926,12 +930,12 @@ func (c *Client) Image(ctx context.Context, imageID string) ([]byte, string, err
 		return nil, "", fmt.Errorf("shoko: request failed: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, "", &HTTPError{Endpoint: endpoint, StatusCode: response.StatusCode}
-	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxImageBytes+1))
 	if err != nil {
 		return nil, "", fmt.Errorf("shoko: read image: %w", err)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, "", c.httpError(endpoint, response.StatusCode, body)
 	}
 	if len(body) > maxImageBytes {
 		return nil, "", errors.New("shoko: image exceeds 32 MiB limit")

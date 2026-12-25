@@ -516,3 +516,13 @@ func TestIsUnreachableMeansNoCompleteReply(t *testing.T) {
 		t.Fatal("a request that worked counts as unreachable")
 	}
 }
+
+func TestImageReportsShokosMessage(t *testing.T) {
+	client := testClient(t, "secret", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "The requested image is not available, secret", http.StatusNotFound)
+	}))
+	_, _, err := client.Image(context.Background(), "gone")
+	if !IsNotFound(err) || !strings.Contains(err.Error(), "not available, [redacted]") {
+		t.Fatalf("err = %v", err)
+	}
+}
