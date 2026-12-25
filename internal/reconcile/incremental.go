@@ -198,8 +198,10 @@ func (e *Engine) Snapshot(context.Context) (SnapshotInfo, error) {
 	return SnapshotInfo{Exists: true, CommittedAt: view.CommittedAt, CrawledAt: view.crawledAt}, nil
 }
 
+// crawledAt is SnapshotInfo.CrawledAt. A date in the future, from a clock that
+// has been set back since, says nothing about the snapshot's age.
 func (e *Engine) crawledAt(state *crawlState) time.Time {
-	if e.source == "" || state.Source != e.source {
+	if e.source == "" || state.Source != e.source || state.CrawledAt.After(time.Now()) {
 		return time.Time{}
 	}
 	return state.CrawledAt
@@ -273,7 +275,9 @@ func (e *Engine) Apply(ctx context.Context, changes Changes) (Outcome, error) {
 // are compared with Shoko's lists where those can tell, and re-read where
 // they cannot. It costs a fraction of a full crawl, and like Apply only
 // touches the links that change. When nothing changed it writes nothing, and only
-// moves the snapshot's date.
+// moves the snapshot's date. An engine's first sweep also checks every link on
+// disk, unless a full crawl did: links may have been deleted while the plugin
+// was not running, and a short restart is followed by a sweep, not a crawl.
 // Changes to the episodes of a series whose files did not change are left to a
 // full crawl. It fails as Apply does.
 func (e *Engine) Sweep(ctx context.Context) (Outcome, error) {
@@ -286,7 +290,8 @@ func (e *Engine) Sweep(ctx context.Context) (Outcome, error) {
 // lock held, and reconciles the VFS from it. When read changed nothing, it
 // leaves the VFS and the snapshot's contents as they are. sweeping says that
 // read compares everything, so that it need not run again when it changed
-// nothing and another commit landed meanwhile.
+// nothing and another commit landed meanwhile, and that every link on disk has
+// to be checked if this engine has not done so yet.
 func (e *Engine) update(ctx context.Context, sweeping bool, read func(*crawlState) error) (Outcome, error) {
 	if e == nil || e.client == nil || e.reconciler == nil {
 		return Outcome{}, errors.New("reconcile: engine is not configured")
@@ -311,6 +316,7 @@ func (e *Engine) update(ctx context.Context, sweeping bool, read func(*crawlStat
 			return Outcome{}, err
 		}
 		unchanged := sameSnapshot(before, stateSnapshot(state))
+		checkLinks := sweeping && !e.linksChecked.Load()
 		var outcome Outcome
 		stale := false
 		err = e.reconciler.WithExclusive(ctx, func(locked *vfs.Reconciler) error {
@@ -322,7 +328,7 @@ func (e *Engine) update(ctx context.Context, sweeping bool, read func(*crawlStat
 			// What another commit wrote during a sweep stands: there is nothing
 			// here to add to it. A change that Shoko reported may be newer than
 			// what that commit read, so it is read again on top of it.
-			if unchanged && (sweeping || ok && current == base) {
+			if unchanged && !checkLinks && (sweeping || ok && current == base) {
 				if plan, settled := e.settledPlan(locked); settled && (current != base || e.confirm(path, state)) {
 					outcome = e.progress(state)
 					outcome.Complete = true
@@ -334,7 +340,7 @@ func (e *Engine) update(ctx context.Context, sweeping bool, read func(*crawlStat
 				stale = true
 				return nil
 			}
-			plan, result, err := e.commit(ctx, locked, state, true)
+			plan, result, err := e.commit(ctx, locked, state, !checkLinks)
 			if err != nil {
 				return err
 			}
