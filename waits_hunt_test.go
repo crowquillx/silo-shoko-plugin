@@ -41,6 +41,9 @@ func TestHuntStartCatchUp(t *testing.T) {
 			t.Fatal(err)
 		}
 		server.control(t, "reset")
+		if os.Getenv("HUNT_DROP") != "" {
+			server.control(t, "drop=1")
+		}
 		wrote, cpu, started := bytesWritten(), processCPU(), time.Now()
 		connected := make(chan struct{})
 		go func() { updates.Connected(context.Background(), false); close(connected) }()

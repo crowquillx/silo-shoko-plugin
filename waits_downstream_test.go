@@ -185,7 +185,6 @@ func (s eventStream) Next(ctx context.Context) (signalr.Invocation, error) {
 }
 func (eventStream) Close() error { return nil }
 
-
 // TestHuntWaits times one event with the production quiet period, and lists
 // how long after Shoko is back the production backoff connects again.
 func TestHuntWaits(t *testing.T) {
@@ -224,4 +223,3 @@ func (a applyTimes) Apply(context.Context, live.Batch) live.Batch {
 	a.at <- time.Now()
 	return live.Batch{}
 }
-
