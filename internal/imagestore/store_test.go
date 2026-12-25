@@ -214,3 +214,41 @@ func TestNewRejectsAnEndpointWithAPath(t *testing.T) {
 		t.Fatal("an endpoint with a path was accepted")
 	}
 }
+
+func TestACanceledCallerDoesNotFailTheOthers(t *testing.T) {
+	server := httptest.NewServer(newFakeS3("shoko-images"))
+	defer server.Close()
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	store := newStore(t, server, func(ctx context.Context, _ string) ([]byte, string, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+			return []byte("poster"), "image/png", nil
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	})
+
+	first, cancel := context.WithCancel(context.Background())
+	firstErr, secondErr := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := store.URL(first, imageID)
+		firstErr <- err
+	}()
+	<-started
+	go func() {
+		_, err := store.URL(context.Background(), imageID)
+		secondErr <- err
+	}()
+	cancel()
+	if err := <-firstErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller: err = %v", err)
+	}
+	close(release)
+	if err := <-secondErr; err != nil {
+		t.Fatal(err)
+	}
+	if len(started) != 0 {
+		t.Fatal("the image was downloaded again")
+	}
+}
