@@ -545,3 +545,55 @@ func TestFolderRouteKeepsTheMessageAboutAMissingFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchGraphLeavesOutWhatIsGone(t *testing.T) {
+	ref := func(series, episode int) FileCrossReference {
+		return FileCrossReference{SeriesID: SeriesCrossReferenceIDs{ID: &series}, EpisodeIDs: []EpisodeCrossReferenceIDs{{ID: &episode}}}
+	}
+	files := []File{{ID: 1, SeriesIDs: []FileCrossReference{ref(1, 101), ref(2, 102), ref(3, 103)}}}
+	status, message := 0, ""
+	refused := ""
+	client := testClient(t, "key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, apiPrefix)
+		if path == refused {
+			http.Error(w, message, status)
+			return
+		}
+		var id int
+		switch {
+		case strings.HasPrefix(path, "/Episode/"):
+			fmt.Sscanf(path, "/Episode/%d", &id)
+			fmt.Fprintf(w, `{"ids":{"id":%d,"parentSeries":%d}}`, id, id-100)
+		case strings.HasSuffix(path, "/Episode"):
+			fmt.Fprint(w, `{"total":0,"list":[]}`)
+		case strings.HasPrefix(path, "/Series/"):
+			fmt.Sscanf(path, "/Series/%d", &id)
+			fmt.Fprintf(w, `{"ids":{"id":%d,"parentGroup":%d}}`, id, id)
+		case strings.HasSuffix(path, "/Series"):
+			fmt.Sscanf(path, "/Group/%d", &id)
+			fmt.Fprintf(w, `[{"ids":{"id":%d,"parentGroup":%d}}]`, id, id)
+		default:
+			fmt.Sscanf(path, "/Group/%d", &id)
+			fmt.Fprintf(w, `{"ids":{"id":%d}}`, id)
+		}
+	}))
+	for _, refused = range []string{"/Series/2", "/Episode/102", "/Group/2", "/Group/2/Series"} {
+		status, message = http.StatusNotFound, "No entry"
+		if _, _, _, _, err := client.FetchGraph(context.Background(), files); err == nil {
+			t.Errorf("%s: a refusal that is not Shoko's was accepted", refused)
+		}
+		for status, message = range map[int]string{
+			http.StatusNotFound:  "No Series entry for the given seriesID",
+			http.StatusForbidden: "Accessing Series is not allowed for the current user",
+		} {
+			groups, _, series, episodes, err := client.FetchGraph(context.Background(), files)
+			if err != nil {
+				t.Errorf("%d %s: %v", status, refused, err)
+				continue
+			}
+			if got := len(groups) + len(series) + len(episodes); got >= 9 || got < 7 {
+				t.Errorf("%d %s: %d groups, %d series, %d episodes", status, refused, len(groups), len(series), len(episodes))
+			}
+		}
+	}
+}

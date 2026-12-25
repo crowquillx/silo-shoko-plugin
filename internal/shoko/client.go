@@ -711,7 +711,8 @@ func (c *Client) Snapshot(ctx context.Context, folderIDs []int) (Snapshot, error
 // FetchGraph resolves the series/episode graph referenced by files. Requests
 // for independent series are bounded and parallel, which keeps a complete
 // production crawl inside scan_source.v1's longer host deadline without
-// creating unbounded load on Shoko.
+// creating unbounded load on Shoko. Entries that are gone, as IsGone tells, are
+// left out, as in a crawl.
 func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, map[int][]int, map[int]Series, map[int]Episode, error) {
 	seriesIDs := make(map[int]struct{})
 	episodeIDs := make(map[int]struct{})
@@ -728,10 +729,18 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 		}
 	}
 
+	lookUp := func(ids []int, fetch func(int) error) error {
+		return c.parallel(ctx, ids, func(id int) error {
+			if err := fetch(id); !IsGone(err) {
+				return err
+			}
+			return nil
+		})
+	}
 	seriesResult := make(map[int]Series, len(seriesIDs))
 	episodeResult := make(map[int]Episode)
 	var resultMu sync.Mutex
-	if err := c.parallel(ctx, slices.Sorted(maps.Keys(seriesIDs)), func(id int) error {
+	if err := lookUp(slices.Sorted(maps.Keys(seriesIDs)), func(id int) error {
 		series, err := c.Series(ctx, id)
 		if err != nil {
 			return err
@@ -760,7 +769,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 		}
 	}
 	sort.Ints(missingEpisodes)
-	if err := c.parallel(ctx, missingEpisodes, func(id int) error {
+	if err := lookUp(missingEpisodes, func(id int) error {
 		episode, err := c.Episode(ctx, id)
 		if err != nil {
 			return err
@@ -781,7 +790,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 			}
 		}
 	}
-	if err := c.parallel(ctx, slices.Sorted(maps.Keys(parentIDs)), func(id int) error {
+	if err := lookUp(slices.Sorted(maps.Keys(parentIDs)), func(id int) error {
 		series, err := c.Series(ctx, id)
 		if err != nil {
 			return err
@@ -802,7 +811,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 	}
 	groupResult := make(map[int]Group, len(groupIDs))
 	groupSeriesResult := make(map[int][]int, len(groupIDs))
-	if err := c.parallel(ctx, slices.Sorted(maps.Keys(groupIDs)), func(id int) error {
+	if err := lookUp(slices.Sorted(maps.Keys(groupIDs)), func(id int) error {
 		group, err := c.Group(ctx, id)
 		if err != nil {
 			return err
