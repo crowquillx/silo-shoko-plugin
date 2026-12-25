@@ -92,6 +92,9 @@ type runtimeServer struct {
 	intro        *introdb.Client
 	introBaseURL string
 
+	// reads shares what the calls of one show refresh read from Shoko.
+	reads showReads
+
 	// animap keeps animap's AniDB to TheTVDB and TMDB mapping up to date for
 	// marker lookups. It is nil in tests that do not use it.
 	animap *animap.Syncer
@@ -184,6 +187,7 @@ func (s *runtimeServer) Configure(_ context.Context, req *pluginv1.ConfigureRequ
 	// A crawl can no longer start for the old settings, so this stops the
 	// last one that could.
 	s.cancelBackgroundCrawl()
+	s.reads.endAll()
 	if err == nil {
 		s.animap.Configure(next.cfg.Animap, vfs.AnimapPath(next.cfg.VFSRoot), vfs.AnimapStatePath(next.cfg.VFSRoot))
 	} else {
@@ -531,6 +535,8 @@ func (s *metadataServer) clock() time.Time {
 func (s *metadataServer) Search(ctx context.Context, req *pluginv1.SearchMetadataRequest) (*pluginv1.SearchMetadataResponse, error) {
 	providerIDs := stringMap(req.GetProviderIds())
 	token := requestToken(providerIDs, providerIDs["_filepath"], req.GetQuery())
+	// Silo's later calls name the show by any of these.
+	s.runtime.reads.end(token.GroupID, requestToken(providerIDs, providerIDs["shoko"]).GroupID, positiveID(providerIDs["shoko_group"]))
 	if !token.Valid() {
 		// Silo's connection test is a title search with no file path or IDs. It
 		// fails on settings the plugin cannot use as well as on a server it cannot
@@ -557,11 +563,11 @@ func (s *metadataServer) Search(ctx context.Context, req *pluginv1.SearchMetadat
 		return &pluginv1.SearchMetadataResponse{Results: []*pluginv1.ProviderSearchResult{episodeSearchResult(episode, itemType)}}, nil
 	}
 	if token.GroupID > 0 {
-		group, err := client.Group(ctx, token.GroupID)
+		group, members, err := groupAndSeries(ctx, client, token.GroupID)
 		if err != nil {
 			return nil, err
 		}
-		year, err := groupYear(ctx, client, group, token.SeriesID)
+		year, err := yearFromMembers(ctx, client, group, members, token.SeriesID)
 		if err != nil {
 			return nil, err
 		}
@@ -610,14 +616,12 @@ func (s *metadataServer) GetMetadata(ctx context.Context, req *pluginv1.GetMetad
 		return &pluginv1.GetMetadataResponse{Item: episodeMetadata(episode, req.GetItemType())}, nil
 	}
 	if token.GroupID > 0 {
-		group, err := client.Group(ctx, token.GroupID)
+		run := s.runtime.reads.begin(client, token.GroupID)
+		group, members, err := groupAndSeries(ctx, client, token.GroupID)
 		if err != nil {
 			return nil, err
 		}
-		members, err := client.GroupSeries(ctx, token.GroupID)
-		if err != nil {
-			return nil, err
-		}
+		s.runtime.reads.shareGroup(run, group, members)
 		year, err := yearFromMembers(ctx, client, group, members, token.SeriesID)
 		if err != nil {
 			return nil, err
@@ -669,17 +673,21 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 	providerIDs := stringMap(req.GetProviderIds())
 	token := requestToken(providerIDs, req.GetSeriesProviderId())
 	if token.GroupID > 0 {
-		group, err := client.Group(ctx, token.GroupID)
+		run, group, members := s.runtime.reads.forSeasons(client, token.GroupID)
+		listEpisodes := client.MetadataEpisodes // which GetEpisodes needs next
+		if run == nil {
+			listEpisodes = client.Episodes
+			if group, members, err = groupAndSeries(ctx, client, token.GroupID); err != nil {
+				return nil, err
+			}
+		}
+		members = s.runtime.builtOrder(client, token.GroupID, members)
+		episodesBySeries, err := groupEpisodes(ctx, listEpisodes, members)
 		if err != nil {
 			return nil, err
 		}
-		members, err := s.runtime.seasonMembers(ctx, client, token.GroupID)
-		if err != nil {
-			return nil, err
-		}
-		episodesBySeries, err := groupEpisodes(ctx, client.Episodes, members)
-		if err != nil {
-			return nil, err
+		if run != nil {
+			s.runtime.reads.shareEpisodes(run, episodesBySeries)
 		}
 		return groupSeasons(group, members, episodesBySeries, s.runtime.specialsPoster(ctx, client, group.IDs.ID), cfg.ShortSeasonTitles), nil
 	}
@@ -742,10 +750,13 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 	providerIDs := stringMap(req.GetProviderIds())
 	token := requestToken(providerIDs, req.GetSeriesProviderId())
 	if token.GroupID > 0 {
-		members, err := s.runtime.seasonMembers(ctx, client, token.GroupID)
-		if err != nil {
-			return nil, err
+		members, episodesBySeries, shared := s.runtime.reads.forEpisodes(client, token.GroupID, int(req.GetSeasonNumber()))
+		if !shared {
+			if members, err = client.GroupSeries(ctx, token.GroupID); err != nil {
+				return nil, err
+			}
 		}
+		members = s.runtime.builtOrder(client, token.GroupID, members)
 		layout := topology.NewGroupLayout(members)
 		// A numbered season is one series, so only that series is read. Season
 		// zero holds the specials of every series.
@@ -754,9 +765,12 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 				return layout.SeasonNumber(series.IDs.ID) != season
 			})
 		}
-		episodesBySeries, err := groupEpisodes(ctx, client.MetadataEpisodes, members)
-		if err != nil {
-			return nil, err
+		// The VFS can have gained a series since the episodes were read, and a
+		// series Shoko had no episodes for is not among them.
+		if !shared || !hasEpisodesOf(episodesBySeries, members) {
+			if episodesBySeries, err = groupEpisodes(ctx, client.MetadataEpisodes, members); err != nil {
+				return nil, err
+			}
 		}
 		response := &pluginv1.GetEpisodesResponse{Episodes: make([]*pluginv1.EpisodeRecord, 0)}
 		for _, series := range layout.OrderedMembers {
@@ -1583,12 +1597,21 @@ func completeAirDate(series shoko.Series) (time.Time, bool) {
 	return date, err == nil
 }
 
-func groupYear(ctx context.Context, client *shoko.Client, group shoko.Group, currentSeriesID int) (int, error) {
-	members, err := client.GroupSeries(ctx, group.IDs.ID)
+// groupAndSeries reads a group and its series at the same time.
+func groupAndSeries(ctx context.Context, client *shoko.Client, groupID int) (shoko.Group, []shoko.Series, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	var members []shoko.Series
+	var membersErr error
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	wg.Go(func() { members, membersErr = client.GroupSeries(ctx, groupID) })
+	group, err := client.Group(ctx, groupID)
 	if err != nil {
-		return 0, err
+		return shoko.Group{}, nil, err
 	}
-	return yearFromMembers(ctx, client, group, members, currentSeriesID)
+	wg.Wait()
+	return group, members, membersErr
 }
 
 // yearFromMembers returns the main series' year, else the earliest member's,
@@ -1632,17 +1655,22 @@ func (s *runtimeServer) seasonMembers(ctx context.Context, client *shoko.Client,
 	if err != nil {
 		return nil, err
 	}
+	return s.builtOrder(client, groupID, members), nil
+}
+
+// builtOrder is seasonMembers for series already read.
+func (s *runtimeServer) builtOrder(client *shoko.Client, groupID int, members []shoko.Series) []shoko.Series {
 	s.mu.RLock()
 	engine, current := s.engine, s.client == client
 	s.mu.RUnlock()
 	if engine == nil || !current {
-		return members, nil
+		return members
 	}
 	built, ok := engine.GroupMembers(groupID)
 	if !ok {
-		return members, nil
+		return members
 	}
-	return inBuiltOrder(members, built), nil
+	return inBuiltOrder(members, built)
 }
 
 // inBuiltOrder returns the series of built, in that order, each with its data
@@ -1661,6 +1689,16 @@ func inBuiltOrder(current, built []shoko.Series) []shoko.Series {
 		ordered = append(ordered, series)
 	}
 	return ordered
+}
+
+// hasEpisodesOf reports whether the episodes of every member were read.
+func hasEpisodesOf(episodesBySeries map[int][]shoko.Episode, members []shoko.Series) bool {
+	for _, series := range members {
+		if _, read := episodesBySeries[series.IDs.ID]; !read {
+			return false
+		}
+	}
+	return true
 }
 
 // groupEpisodes lists the episodes of every member, a few series at a time.

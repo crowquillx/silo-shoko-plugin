@@ -126,6 +126,7 @@ func (s *runtimeServer) startLiveUpdates(state configuredState) (*liveUpdates, c
 		APIKey:  state.cfg.APIKey,
 		Logf:    logf,
 		OnEvent: func(target string) {
+			s.reads.endAll()
 			status.update(func(s *liveStatus) {
 				s.events++
 				s.lastEvent, s.lastEventAt = target, time.Now()
