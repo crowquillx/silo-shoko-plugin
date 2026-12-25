@@ -164,6 +164,9 @@ func TestEngineShapes(t *testing.T) {
 	e := engine()
 	ctx := context.Background()
 	phase := func(name string, n int, fn func() error) {
+		if only := os.Getenv("PHASES"); only != "" && !strings.Contains(only, name) {
+			return
+		}
 		var used time.Duration
 		start := requests.Load()
 		wall := median(n, func() {
