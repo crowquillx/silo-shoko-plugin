@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 	"github.com/crowquillx/silo-shoko-plugin/internal/vfs"
@@ -165,5 +167,65 @@ func TestCrawlReadsEveryPageOfACappedFileList(t *testing.T) {
 	}
 	if outcome, err := engine.Sweep(ctx); err != nil || changedLinks(outcome) != 0 {
 		t.Fatalf("sweep of capped pages = %d changed, %v", changedLinks(outcome), err)
+	}
+}
+
+// Links that were deleted while the plugin was not running are made again by
+// the first sweep after it starts, even if an update came first and nothing
+// changed in Shoko. Later sweeps trust them.
+func TestFirstSweepRepairsLinksOnDisk(t *testing.T) {
+	ctx := context.Background()
+	for name, updateFirst := range map[string]bool{"sweep": false, "update first": true} {
+		t.Run(name, func(t *testing.T) {
+			fake := listedLibrary(6)
+			before, root := crawled(t, fake)
+			all := vfsLinks(t, root)
+			oneLink := all[:1]
+			var showFolders []string
+			for _, link := range all {
+				showFolders = append(showFolders, strings.Split(link, string(filepath.Separator))[0])
+			}
+			for _, lost := range [][]string{oneLink, showFolders} {
+				for _, path := range lost {
+					if err := os.RemoveAll(filepath.Join(root, path)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				engine, err := New(Config{Client: before.client, Reconciler: before.reconciler, ManagedFolderMap: before.managedFolderMap})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if updateFirst {
+					if _, err := engine.Apply(ctx, Changes{Series: []int{101}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := engine.Sweep(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if links := vfsLinks(t, root); !slices.Equal(links, all) {
+					t.Fatalf("%d links after the sweep, want %d", len(links), len(all))
+				}
+				settled := written(t, root)
+				if _, err := engine.Sweep(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if written(t, root) != settled {
+					t.Fatal("a second sweep wrote files")
+				}
+			}
+		})
+	}
+}
+
+// A crawl dated in the future does not count as a recent one.
+func TestSnapshotIgnoresACrawlDateInTheFuture(t *testing.T) {
+	engine, _ := newSweepEngine(t, listedLibrary(1))
+	engine.source = "a"
+	for ahead, known := range map[time.Duration]bool{-time.Hour: true, 48 * time.Hour: false} {
+		state := &crawlState{Source: "a", CrawledAt: time.Now().Add(ahead)}
+		if got := !engine.crawledAt(state).IsZero(); got != known {
+			t.Errorf("a crawl dated %v from now: known = %v, want %v", ahead, got, known)
+		}
 	}
 }

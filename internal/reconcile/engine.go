@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
@@ -59,6 +60,8 @@ type Engine struct {
 	applyMu    sync.Mutex
 	applyState *crawlState
 	applyStamp fileStamp
+	// linksChecked is set once this engine has checked every link on disk.
+	linksChecked atomic.Bool
 }
 
 // Config contains the already validated runtime objects. The engine never
@@ -717,6 +720,9 @@ func (e *Engine) commit(ctx context.Context, locked *vfs.Reconciler, state *craw
 	result, err := locked.ReconcileLockedWith(ctx, plan, false, vfs.ReconcileOptions{TrustUnchanged: incremental})
 	if err != nil {
 		return plan, result, err
+	}
+	if !incremental {
+		e.linksChecked.Store(true)
 	}
 	if afterReconcileHook != nil {
 		afterReconcileHook()
