@@ -103,10 +103,12 @@ type Syncer struct {
 	MinAnime int
 	Logf     func(format string, args ...any)
 
-	mu        sync.Mutex
-	index     *Index
-	status    Status
-	sha       string
+	mu     sync.Mutex
+	index  *Index
+	status Status
+	// saved describes the copy at dataPath, which is older than the mapping in
+	// use when that could not be saved.
+	saved     savedState
 	dataPath  string
 	statePath string
 	cancel    context.CancelFunc
@@ -176,6 +178,7 @@ func (s *Syncer) Configure(enabled bool, dataPath, statePath string) {
 	}
 	s.stopLocked()
 	s.dataPath, s.statePath = dataPath, statePath
+	s.saved = savedState{}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	go s.run(ctx)
@@ -246,6 +249,9 @@ func (s *Syncer) load() error {
 			s.status.LastError, s.status.LastErrorAt = saved.LastError, saved.LastErrorAt
 		}
 	}
+	if held && s.dataPath == dataPath {
+		s.saved = saved
+	}
 	s.mu.Unlock()
 	if held || saved.Tag == "" {
 		return nil
@@ -263,8 +269,11 @@ func (s *Syncer) load() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.dataPath == dataPath {
+		s.saved = saved
+	}
 	if s.index == nil {
-		s.index, s.sha = index, saved.SHA256
+		s.index = index
 		s.status.Tag, s.status.Anime, s.status.GeneratedAt = saved.Tag, index.Anime(), index.GeneratedAt
 	}
 	s.logf("shokoanime: animap: using saved release %s (%d anime, built %s)", saved.Tag, index.Anime(), index.GeneratedAt.Format(time.DateOnly))
@@ -290,7 +299,7 @@ func (s *Syncer) Check(ctx context.Context) error {
 	state := s.savedStateLocked()
 	statePath := s.statePath
 	s.mu.Unlock()
-	if statePath != "" {
+	if statePath != "" && dirExists(filepath.Dir(statePath)) {
 		if saveErr := writeFileAtomic(statePath, state); saveErr != nil && err == nil {
 			err = fmt.Errorf("save state: %w", saveErr)
 			s.mu.Lock()
@@ -302,16 +311,9 @@ func (s *Syncer) Check(ctx context.Context) error {
 }
 
 func (s *Syncer) savedStateLocked() []byte {
-	state := savedState{
-		Tag:         s.status.Tag,
-		SHA256:      s.sha,
-		GeneratedAt: s.status.GeneratedAt.UTC(),
-		Anime:       s.status.Anime,
-		FetchedAt:   s.status.FetchedAt.UTC(),
-		CheckedAt:   s.status.CheckedAt.UTC(),
-		LastError:   s.status.LastError,
-		LastErrorAt: s.status.LastErrorAt.UTC(),
-	}
+	state := s.saved
+	state.CheckedAt = s.status.CheckedAt.UTC()
+	state.LastError, state.LastErrorAt = s.status.LastError, s.status.LastErrorAt.UTC()
 	data, _ := json.MarshalIndent(state, "", "  ")
 	return append(data, '\n')
 }
@@ -325,9 +327,9 @@ func (s *Syncer) check(ctx context.Context) error {
 	held := s.index != nil && s.status.Tag == tag
 	dataPath := s.dataPath
 	s.mu.Unlock()
-	if held && (dataPath == "" || s.savedCopyIs(tag) || !dirExists(filepath.Dir(dataPath))) {
-		// Nothing to save, or nowhere yet to save it, as before the first
-		// reconcile makes the VFS root.
+	// There is nowhere to save it before the first reconcile makes the VFS root.
+	canSave := dataPath != "" && dirExists(filepath.Dir(dataPath))
+	if held && (!canSave || s.savedCopyIs(tag)) {
 		return nil
 	}
 	sumFile, err := s.get(ctx, s.downloadURL(tag, fileName+".sha256"), 4096)
@@ -354,16 +356,23 @@ func (s *Syncer) check(ctx context.Context) error {
 	if minimum := s.MinAnime; index.Anime() < minimum {
 		return fmt.Errorf("release %s: only %d anime, fewer than %d", tag, index.Anime(), minimum)
 	}
+	fetchedAt := time.Now()
 	s.mu.Lock()
-	s.index, s.sha = index, got
+	s.index = index
 	s.status.Tag, s.status.Anime, s.status.GeneratedAt = tag, index.Anime(), index.GeneratedAt
-	s.status.FetchedAt = time.Now()
+	s.status.FetchedAt = fetchedAt
 	s.mu.Unlock()
 	s.logf("shokoanime: animap: using release %s (%d anime, built %s)", tag, index.Anime(), index.GeneratedAt.Format(time.DateOnly))
-	if dataPath != "" {
-		if err := writeFileAtomic(dataPath, data); err != nil {
-			return fmt.Errorf("save %s: %w", fileName, err)
-		}
+	if !canSave {
+		return nil
+	}
+	if err := writeFileAtomic(dataPath, data); err != nil {
+		return fmt.Errorf("save %s: %w", fileName, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dataPath == dataPath {
+		s.saved = savedState{Tag: tag, SHA256: got, GeneratedAt: index.GeneratedAt.UTC(), Anime: index.Anime(), FetchedAt: fetchedAt.UTC()}
 	}
 	return nil
 }
