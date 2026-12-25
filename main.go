@@ -720,7 +720,7 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 	providerIDs := stringMap(req.GetProviderIds())
 	token := requestToken(providerIDs, req.GetSeriesProviderId())
 	if token.GroupID > 0 {
-		members, err := s.runtime.seasonMembers(ctx, client, token.GroupID)
+		members, err := s.runtime.seasonOrder(ctx, client, token.GroupID)
 		if err != nil {
 			return nil, err
 		}
@@ -1610,17 +1610,34 @@ func (s *runtimeServer) seasonMembers(ctx context.Context, client *shoko.Client,
 	if err != nil {
 		return nil, err
 	}
-	s.mu.RLock()
-	engine, current := s.engine, s.client == client
-	s.mu.RUnlock()
-	if engine == nil || !current {
-		return members, nil
-	}
-	built, ok := engine.GroupMembers(groupID)
+	built, ok := s.builtMembers(client, groupID)
 	if !ok {
 		return members, nil
 	}
 	return inBuiltOrder(members, built), nil
+}
+
+// seasonOrder is seasonMembers for a caller that needs only the series' IDs.
+// It asks Shoko nothing for a group the VFS has: Silo asks for the episodes of
+// one season at a time, and Shoko can only describe every series of the group
+// in full, which for a group of many series is most of the refresh.
+func (s *runtimeServer) seasonOrder(ctx context.Context, client *shoko.Client, groupID int) ([]shoko.Series, error) {
+	if built, ok := s.builtMembers(client, groupID); ok {
+		return built, nil
+	}
+	return client.GroupSeries(ctx, groupID)
+}
+
+// builtMembers returns a group's series as the VFS was last built with them,
+// and false when client's settings are not current or the VFS lacks the group.
+func (s *runtimeServer) builtMembers(client *shoko.Client, groupID int) ([]shoko.Series, bool) {
+	s.mu.RLock()
+	engine, current := s.engine, s.client == client
+	s.mu.RUnlock()
+	if engine == nil || !current {
+		return nil, false
+	}
+	return engine.GroupMembers(groupID)
 }
 
 // inBuiltOrder returns the series of built, in that order, each with its data
