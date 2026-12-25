@@ -275,8 +275,17 @@ func (l *liveUpdates) Connected(ctx context.Context, reconnect bool) {
 	if l.runtime.backgroundCrawlRunning() {
 		return
 	}
+	// A crawl that was interrupted goes on from where it was, which can be past
+	// a change that was missed, so a sweep follows it.
+	resumed, err := l.engine.Pending(ctx)
+	if err != nil && ctx.Err() == nil {
+		logf("shokoanime: could not check for an unfinished crawl: %v", err)
+	}
 	logf("shokoanime: crawling Shoko to catch up on changes made while not listening")
 	l.runtime.startBackgroundCrawl(l.engine)
+	if resumed && l.waitForCrawl(ctx) && l.connects.Load() == connection {
+		l.sweep(ctx)
+	}
 }
 
 // apiRetry is the first wait between two looks at whether Shoko's API answers,

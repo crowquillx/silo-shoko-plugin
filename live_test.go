@@ -756,6 +756,28 @@ func TestLiveUpdatesCheckAfterACrawlThatRanDuringADrop(t *testing.T) {
 	}
 }
 
+// A crawl that was interrupted before the change was missed does not read it
+// again when it goes on, so a check follows it too.
+func TestLiveUpdatesCheckAfterResumingACrawl(t *testing.T) {
+	ctx := context.Background()
+	fixture := newLiveFixture(t)
+	if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	// A budget this short reads all of Shoko but leaves the commit for later.
+	if outcome, err := fixture.updates.engine.Step(ctx, 1400*time.Millisecond); err != nil || outcome.Complete {
+		t.Fatalf("complete = %v, %v, want a pending crawl", outcome.Complete, err)
+	}
+	fixture.mu.Lock()
+	fixture.group = 5
+	fixture.mu.Unlock()
+	fixture.updates.Connected(ctx, true)
+	fixture.waitForCrawl(t)
+	if group, ok := fixture.updates.engine.GroupMembers(5); !ok || len(group) != 1 {
+		t.Fatal("the change the crawl missed was not found")
+	}
+}
+
 // A poster change found while the VFS cannot be described is not forgotten.
 func TestPosterChangeWaitsForTheSnapshot(t *testing.T) {
 	ctx := context.Background()
