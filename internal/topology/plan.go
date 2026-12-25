@@ -108,6 +108,7 @@ func Build(snapshot shoko.Snapshot, policy Policy) (Plan, error) {
 	// files. So variations are added last, and only for episodes that still
 	// have no link.
 	covered := make(map[int]struct{})
+	find := &finder{snapshot: snapshot}
 	for _, variations := range []bool{false, true} {
 		for _, file := range snapshot.Files {
 			if file.IsIgnored && !policy.IncludeIgnored {
@@ -116,7 +117,7 @@ func Build(snapshot shoko.Snapshot, policy Policy) (Plan, error) {
 			if file.IsVariation != variations {
 				continue
 			}
-			plan.addFile(snapshot, policy, file, covered, seenKeys, groupLayouts, seriesGroups)
+			plan.addFile(find, policy, file, covered, seenKeys, groupLayouts, seriesGroups)
 		}
 	}
 	sort.Slice(plan.Entries, func(i, j int) bool {
@@ -137,7 +138,8 @@ const linkedOnlyElsewhereMessage = "Shoko links the file only to sources other t
 // addFile adds an entry for each episode the file is linked to. Unless the
 // policy includes variations, a variation is skipped for the episodes in
 // covered: those a file that is not a variation already has a link for.
-func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.File, covered map[int]struct{}, seenKeys map[string]struct{}, groupLayouts map[int]GroupLayout, seriesGroups map[int]int) {
+func (plan *Plan) addFile(find *finder, policy Policy, file shoko.File, covered map[int]struct{}, seenKeys map[string]struct{}, groupLayouts map[int]GroupLayout, seriesGroups map[int]int) {
+	snapshot := find.snapshot
 	skipCovered := file.IsVariation && !policy.IncludeVariations
 	location, ok, diagnostic := chooseLocation(file, policy.ManagedFolderMap)
 	if !ok {
@@ -170,7 +172,7 @@ func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.Fil
 			seriesID = *reference.SeriesID.ID
 		}
 		for _, episodeReference := range reference.EpisodeIDs {
-			episode, episodeID, ok := resolveEpisode(snapshot, seriesID, episodeReference)
+			episode, episodeID, ok := find.episode(seriesID, episodeReference)
 			if !ok {
 				plan.Diagnostics = append(plan.Diagnostics, Diagnostic{
 					FileID:   file.ID,
@@ -196,7 +198,7 @@ func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.Fil
 			}
 			groupID := seriesGroups[seriesID]
 			group := snapshot.Groups[groupID]
-			entry := makeEntry(sourceRoot, relative, file, series, seriesID, episode, episodeID, group, groupID, groupLayouts[groupID], snapshot)
+			entry := makeEntry(sourceRoot, relative, file, series, seriesID, episode, episodeID, group, groupID, groupLayouts[groupID], find)
 			if _, seen := seenKeys[entry.StableKey]; seen {
 				continue
 			}
@@ -296,33 +298,57 @@ func locationRank(location shoko.Location) int {
 	return rank
 }
 
-func resolveEpisode(snapshot shoko.Snapshot, seriesID int, reference shoko.EpisodeCrossReferenceIDs) (shoko.Episode, int, bool) {
+// finder answers what a plan asks of a snapshot for each file, and remembers
+// what would otherwise take a walk over the whole library every time.
+type finder struct {
+	snapshot shoko.Snapshot
+	// byAniDB lists the episodes of each AniDB episode ID, lowest ID first. It
+	// is made when the first file needs it.
+	byAniDB map[int][]int
+	// years holds the year of each group asked about, or 0 for one whose
+	// series have no complete air date.
+	years map[int]int
+}
+
+// episode finds the episode a file links to. Shoko sends no episode ID for an
+// anime it has not read from AniDB yet, which during an import can be many
+// files, and those are looked up by AniDB ID.
+func (f *finder) episode(seriesID int, reference shoko.EpisodeCrossReferenceIDs) (shoko.Episode, int, bool) {
 	if reference.ID != nil {
-		if episode, ok := snapshot.Episodes[*reference.ID]; ok {
+		if episode, ok := f.snapshot.Episodes[*reference.ID]; ok {
 			return episode, *reference.ID, true
 		}
 	}
-	for id, episode := range snapshot.Episodes {
-		if seriesID != 0 && episode.IDs.ParentSeries != seriesID {
-			continue
+	if reference.AniDB == 0 {
+		return shoko.Episode{}, 0, false
+	}
+	if f.byAniDB == nil {
+		f.byAniDB = make(map[int][]int, len(f.snapshot.Episodes))
+		for id, episode := range f.snapshot.Episodes {
+			f.byAniDB[episode.IDs.AniDB] = append(f.byAniDB[episode.IDs.AniDB], id)
+			if episode.AniDB != nil && episode.AniDB.ID != episode.IDs.AniDB {
+				f.byAniDB[episode.AniDB.ID] = append(f.byAniDB[episode.AniDB.ID], id)
+			}
 		}
-		if episode.AniDB != nil && reference.AniDB != 0 && episode.AniDB.ID == reference.AniDB {
-			return episode, id, true
+		for _, ids := range f.byAniDB {
+			sort.Ints(ids)
 		}
-		if episode.IDs.AniDB != 0 && episode.IDs.AniDB == reference.AniDB {
+	}
+	for _, id := range f.byAniDB[reference.AniDB] {
+		if episode := f.snapshot.Episodes[id]; seriesID == 0 || episode.IDs.ParentSeries == seriesID {
 			return episode, id, true
 		}
 	}
 	return shoko.Episode{}, 0, false
 }
 
-func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series, seriesID int, episode shoko.Episode, episodeID int, group shoko.Group, groupID int, groupLayout GroupLayout, snapshot shoko.Snapshot) Entry {
+func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series, seriesID int, episode shoko.Episode, episodeID int, group shoko.Group, groupID int, groupLayout GroupLayout, find *finder) Entry {
 	relative = filepath.FromSlash(relative)
 	target := filepath.Join(sourceRoot, relative)
 	ext := filepath.Ext(relative)
 	seriesSegment := rootSegment(cleanSegment(series.Name), series.AniDB.AirYear())
 	if groupID != 0 {
-		seriesSegment = groupRootSegment(snapshot, group, groupID, series)
+		seriesSegment = groupRootSegment(find, group, groupID, series)
 	}
 	groupMarker := ""
 	if groupID != 0 {
@@ -354,11 +380,28 @@ func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series
 	}
 }
 
-func groupRootSegment(snapshot shoko.Snapshot, group shoko.Group, groupID int, current shoko.Series) string {
-	return rootSegment(cleanSegment(group.Name), groupYear(snapshot, group, groupID, current))
+func groupRootSegment(find *finder, group shoko.Group, groupID int, current shoko.Series) string {
+	return rootSegment(cleanSegment(group.Name), find.groupYear(group, groupID, current))
 }
 
-func groupYear(snapshot shoko.Snapshot, group shoko.Group, groupID int, current shoko.Series) int {
+// groupYear returns the year of the group's main series, else of the series
+// that aired first, else of current.
+func (f *finder) groupYear(group shoko.Group, groupID int, current shoko.Series) int {
+	year, known := f.years[groupID]
+	if !known {
+		year = groupYear(f.snapshot, group, groupID)
+		if f.years == nil {
+			f.years = make(map[int]int)
+		}
+		f.years[groupID] = year
+	}
+	if year != 0 {
+		return year
+	}
+	return current.AniDB.AirYear()
+}
+
+func groupYear(snapshot shoko.Snapshot, group shoko.Group, groupID int) int {
 	if group.IDs.MainSeries != 0 {
 		if main, ok := snapshot.Series[group.IDs.MainSeries]; ok {
 			if year := main.AniDB.AirYear(); year != 0 {
@@ -368,17 +411,8 @@ func groupYear(snapshot shoko.Snapshot, group shoko.Group, groupID int, current 
 	}
 	earliest := time.Time{}
 	hasEarliest := false
-	seen := make(map[int]struct{}, len(snapshot.GroupSeries[groupID]))
 	for _, memberID := range snapshot.GroupSeries[groupID] {
-		if _, duplicate := seen[memberID]; duplicate {
-			continue
-		}
-		seen[memberID] = struct{}{}
-		member, ok := snapshot.Series[memberID]
-		if !ok {
-			continue
-		}
-		date, complete := completeAirDate(member)
+		date, complete := completeAirDate(snapshot.Series[memberID])
 		if complete && (!hasEarliest || date.Before(earliest)) {
 			earliest, hasEarliest = date, true
 		}
@@ -386,7 +420,7 @@ func groupYear(snapshot shoko.Snapshot, group shoko.Group, groupID int, current 
 	if hasEarliest {
 		return earliest.Year()
 	}
-	return current.AniDB.AirYear()
+	return 0
 }
 
 func rootSegment(title string, year int) string {
