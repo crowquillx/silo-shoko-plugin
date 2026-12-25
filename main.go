@@ -64,6 +64,9 @@ type runtimeServer struct {
 	// whether that sync is still running.
 	lastThemeSync time.Time
 	themeSyncing  atomic.Bool
+	// failingThemes holds what the last theme sync of a poll could not sync.
+	// Only that sync, of which one runs at a time, uses it.
+	failingThemes map[string]bool
 
 	// configureMu is held by Configure from start to end, so that overlapping
 	// calls cannot leave the plugin with settings from both.
@@ -1369,7 +1372,18 @@ func (s *runtimeServer) startThemeSync(reconciler *vfs.Reconciler) {
 			fmt.Fprintf(os.Stderr, "shokoanime: theme sync failed: %v\n", err)
 			return
 		}
-		logThemeFailures(themes)
+		// What cannot be synced, such as to a read-only media folder, is tried
+		// at every one of these syncs, but logged only when it first fails.
+		failing := make(map[string]bool, len(themes.Failures))
+		var fresh vfs.ThemeResult
+		for _, failure := range themes.Failures {
+			failing[failure.LogicalPath] = true
+			if !s.failingThemes[failure.LogicalPath] {
+				fresh.Failures = append(fresh.Failures, failure)
+			}
+		}
+		s.failingThemes = failing
+		logThemeFailures(fresh)
 	}()
 }
 
