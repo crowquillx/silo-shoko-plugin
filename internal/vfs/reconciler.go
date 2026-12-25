@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,7 +24,10 @@ import (
 	"github.com/crowquillx/silo-shoko-plugin/internal/topology"
 )
 
-const manifestVersion = 1
+const (
+	manifestVersion = 1
+	lockName        = ".shokoanime.lock"
+)
 
 var (
 	ErrUnsafeRoot   = errors.New("vfs: unsafe output root")
@@ -91,6 +95,12 @@ type Reconciler struct {
 	// with journalStamp. Both are only used while holding WithExclusive.
 	journal      journalState
 	journalStamp journalStamp
+	// manifest is the manifest as last read or written, for the file with
+	// manifestStamp, and must not be changed. It is used like journal.
+	manifest      Manifest
+	manifestStamp journalStamp
+	// reserved holds the plugin's own files, which no link may replace.
+	reserved map[string]struct{}
 }
 
 func NewReconciler(cfg Config) (*Reconciler, error) {
@@ -112,13 +122,18 @@ func NewReconciler(cfg Config) (*Reconciler, error) {
 		}
 		roots = append(roots, cleaned)
 	}
+	reserved := make(map[string]struct{})
+	for _, path := range []string{ManifestPath(root), ChangeJournalPath(root), CrawlStatePath(root), SnapshotPath(root), LiveStatusPath(root), AnimapPath(root), AnimapStatePath(root), filepath.Join(root, lockName), filepath.Join(root, themeStateName)} {
+		reserved[path] = struct{}{}
+	}
 	return &Reconciler{
+		reserved:     reserved,
 		exclusive:    make(chan struct{}, 1),
 		config:       Config{Root: root, AllowedSourceRoots: roots},
 		manifestPath: ManifestPath(root),
 		journalPath:  ChangeJournalPath(root),
 		statePath:    CrawlStatePath(root),
-		lockPath:     filepath.Join(root, ".shokoanime.lock"),
+		lockPath:     filepath.Join(root, lockName),
 	}, nil
 }
 
@@ -328,9 +343,13 @@ func (r *Reconciler) ReconcileLockedWith(ctx context.Context, plan topology.Plan
 	if !options.TrustUnchanged {
 		r.pruneEmptyFolders(emptied)
 	}
-	manifest := Manifest{Version: manifestVersion, UpdatedAt: time.Now().UTC(), Entries: entries}
-	if err := r.writeManifest(manifest); err != nil {
-		return Result{}, err
+	// The manifest is only written when it changes: encoding and writing every
+	// link of the library took longer than a small change to it.
+	if previous.UpdatedAt.IsZero() || !maps.Equal(previous.Entries, entries) {
+		manifest := Manifest{Version: manifestVersion, UpdatedAt: time.Now().UTC(), Entries: entries}
+		if err := r.writeManifest(manifest); err != nil {
+			return Result{}, err
+		}
 	}
 	changedPaths := make([]string, 0, len(result.Actions))
 	for i, action := range result.Actions {
@@ -404,7 +423,7 @@ func (r *Reconciler) validatePlan(plan topology.Plan, trusted Manifest) (map[str
 			})
 			continue
 		}
-		if filepath.Clean(linkPath) == filepath.Clean(r.manifestPath) || filepath.Clean(linkPath) == filepath.Clean(r.journalPath) || filepath.Clean(linkPath) == filepath.Clean(r.statePath) || filepath.Clean(linkPath) == filepath.Clean(SnapshotPath(r.config.Root)) || filepath.Clean(linkPath) == filepath.Clean(LiveStatusPath(r.config.Root)) || filepath.Clean(linkPath) == filepath.Clean(r.lockPath) || filepath.Clean(linkPath) == filepath.Clean(r.themeStatePath()) || filepath.Clean(linkPath) == AnimapPath(r.config.Root) || filepath.Clean(linkPath) == AnimapStatePath(r.config.Root) {
+		if _, own := r.reserved[linkPath]; own {
 			return nil, nil, errors.New("vfs: plan cannot own plugin state file")
 		}
 		item := ManifestItem{LogicalPath: entry.LogicalPath, TargetPath: target}
@@ -422,6 +441,9 @@ func (r *Reconciler) logicalPath(logical string) (string, error) {
 		return "", fmt.Errorf("vfs: logical path %q must be relative", logical)
 	}
 	cleaned := filepath.Clean(logical)
+	if cleaned != "." && filepath.IsLocal(cleaned) {
+		return r.config.Root + string(filepath.Separator) + cleaned, nil
+	}
 	relative, err := filepath.Rel(r.config.Root, filepath.Join(r.config.Root, cleaned))
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
 		return "", fmt.Errorf("%w: logical path %q", ErrOutsideRoot, logical)
@@ -760,9 +782,14 @@ func (r *Reconciler) ensureRoot(create bool) error {
 }
 
 func (r *Reconciler) readManifest() (Manifest, error) {
+	var stamp journalStamp
 	if info, err := os.Lstat(r.manifestPath); err == nil {
 		if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return Manifest{}, fmt.Errorf("vfs: manifest is not a regular file")
+		}
+		stamp = journalStamp{modified: info.ModTime().UnixNano(), size: info.Size()}
+		if r.manifest.Entries != nil && r.manifestStamp == stamp {
+			return r.manifest, nil
 		}
 	} else if !os.IsNotExist(err) {
 		return Manifest{}, fmt.Errorf("vfs: inspect manifest: %w", err)
@@ -784,11 +811,13 @@ func (r *Reconciler) readManifest() (Manifest, error) {
 	if manifest.Entries == nil {
 		manifest.Entries = make(map[string]ManifestItem)
 	}
+	r.manifest, r.manifestStamp = manifest, stamp
 	return manifest, nil
 }
 
 func (r *Reconciler) writeManifest(manifest Manifest) error {
-	data, err := json.MarshalIndent(manifest, "", "  ")
+	r.manifest = Manifest{}
+	data, err := json.Marshal(manifest)
 	if err != nil {
 		return fmt.Errorf("vfs: encode manifest: %w", err)
 	}
@@ -821,6 +850,9 @@ func (r *Reconciler) writeManifest(manifest Manifest) error {
 	if err := os.Rename(tmp, r.manifestPath); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("vfs: install manifest: %w", err)
+	}
+	if info, err := os.Lstat(r.manifestPath); err == nil {
+		r.manifest, r.manifestStamp = manifest, journalStamp{modified: info.ModTime().UnixNano(), size: info.Size()}
 	}
 	return nil
 }

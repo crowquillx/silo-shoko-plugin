@@ -60,6 +60,8 @@ type fakeShoko struct {
 	episodeTMDB map[int]int
 	// updated is when Shoko last updated its files, unless empty.
 	updated string
+	// variations are the files marked as variations.
+	variations map[int]bool
 	// onRequest, if set, runs for each request with the library locked.
 	onRequest func()
 	// lists is the Shoko generation, 5 or 6, whose lists of groups and series
@@ -286,9 +288,10 @@ func (f *fakeShoko) fileJSON(id int) any {
 		updated = "2026-01-01T00:00:00Z"
 	}
 	return map[string]any{
-		"updated":   updated,
-		"id":        id,
-		"locations": []any{f.padded(map[string]any{"managedFolderId": 1, "relativePath": file.path, "isAccessible": true}, "absolutePath")},
+		"updated":     updated,
+		"id":          id,
+		"isVariation": f.variations[id],
+		"locations":   []any{f.padded(map[string]any{"managedFolderId": 1, "relativePath": file.path, "isAccessible": true}, "absolutePath")},
 		"seriesIds": []any{map[string]any{
 			"seriesId":   map[string]any{"id": file.series},
 			"episodeIds": []any{f.padded(map[string]any{"id": file.episode, "tmdb": f.tmdb(file.episode)}, "ed2k", "source")},

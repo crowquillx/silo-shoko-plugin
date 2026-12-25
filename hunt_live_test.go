@@ -313,4 +313,3 @@ func TestHuntLiveCosts(t *testing.T) {
 		fmt.Printf("after a restart, applying a change: %v\n", err)
 	}
 }
-

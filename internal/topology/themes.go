@@ -40,6 +40,8 @@ func ThemePairs(entries []Entry) []ThemePair {
 	shows := make(map[string]*show)
 	dirSeries := make(map[string]map[int]struct{})
 	treeShows := make(map[string]map[string]struct{})
+	// Files of one show in one folder have the same ancestors.
+	walked := make(map[[3]string]struct{})
 	for _, entry := range entries {
 		if entry.SourceRoot == "" || entry.TargetPath == "" {
 			continue
@@ -71,6 +73,11 @@ func ThemePairs(entries []Entry) []ThemePair {
 			dirSeries[dir] = map[int]struct{}{}
 		}
 		dirSeries[dir][entry.ShokoSeriesID] = struct{}{}
+		walk := [3]string{dir, entry.SourceRoot, key}
+		if _, done := walked[walk]; done {
+			continue
+		}
+		walked[walk] = struct{}{}
 		for ancestor := dir; strictlyUnder(ancestor, entry.SourceRoot); ancestor = filepath.Dir(ancestor) {
 			if treeShows[ancestor] == nil {
 				treeShows[ancestor] = map[string]struct{}{}

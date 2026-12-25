@@ -45,6 +45,9 @@ type Engine struct {
 	viewMu    sync.Mutex
 	view      *View
 	viewStamp fileStamp
+	// viewOf is the state whose data view is a copy of, if it was not read
+	// from the file. It is only compared.
+	viewOf *crawlState
 	// unusable is the last snapshot file View read whole and found to be of
 	// another version, of other settings or unfinished. It is compared by
 	// identity too, as a crawl can replace it with a file of the same size
@@ -641,13 +644,14 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 // Shoko reported, checks only links that change and syncs themes only in the
 // show and season folders they are in.
 func (e *Engine) commit(ctx context.Context, locked *vfs.Reconciler, state *crawlState, incremental bool) (topology.Plan, vfs.Result, error) {
+	// Build only reads it, so it need not be a copy.
 	snapshot := shoko.Snapshot{
-		ManagedFolders: cloneFolders(state.ManagedFolders),
-		Files:          append([]shoko.File(nil), state.Files...),
-		Series:         cloneSeries(state.Series),
-		Groups:         cloneGroups(state.Groups),
-		GroupSeries:    cloneGroupSeries(state.GroupSeries),
-		Episodes:       cloneEpisodes(state.Episodes),
+		ManagedFolders: state.ManagedFolders,
+		Files:          state.Files,
+		Series:         state.Series,
+		Groups:         state.Groups,
+		GroupSeries:    state.GroupSeries,
+		Episodes:       state.Episodes,
 	}
 	plan, err := topology.Build(snapshot, topology.Policy{
 		Mode:             topology.ModeAniDB,

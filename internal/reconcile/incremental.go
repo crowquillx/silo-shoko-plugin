@@ -114,7 +114,7 @@ func (e *Engine) View() (*View, error) {
 		return nil, err
 	}
 	e.view = &View{Snapshot: snapshot, Plan: plan, CommittedAt: time.Unix(0, stamp.modified)}
-	e.viewStamp, e.viewManifest = stamp, fileStamp{}
+	e.viewStamp, e.viewManifest, e.viewOf = stamp, fileStamp{}, nil
 	return e.view, nil
 }
 
@@ -132,6 +132,7 @@ func (e *Engine) rememberView(locked *vfs.Reconciler, state *crawlState, plan to
 	}
 	e.viewMu.Lock()
 	e.view, e.viewStamp, e.viewManifest, e.unusable = view, stamp, manifest, nil
+	e.viewOf = nil
 	e.viewMu.Unlock()
 }
 
@@ -292,13 +293,13 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 		stageDone("load")
 		var before shoko.Snapshot
 		if skipUnchanged {
-			before = stateSnapshot(state)
+			before = e.snapshotOf(base, state)
 		}
 		if err := read(state); err != nil {
 			return Outcome{}, err
 		}
 		stageDone("fetch")
-		unchanged := skipUnchanged && sameSnapshot(before, stateSnapshot(state))
+		unchanged := skipUnchanged && sameSnapshot(before, shoko.Snapshot{Files: state.Files, Series: state.Series, Groups: state.Groups, GroupSeries: state.GroupSeries, Episodes: state.Episodes})
 		stageDone("compare")
 		var outcome Outcome
 		stale := false
@@ -336,6 +337,9 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 				e.applyMu.Unlock()
 			}
 			e.rememberView(locked, state, plan, result)
+			e.viewMu.Lock()
+			e.viewOf = state
+			e.viewMu.Unlock()
 			stageDone("view")
 			outcome = e.progress(state)
 			outcome.Complete = true
@@ -348,6 +352,19 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 		}
 	}
 	return Outcome{}, errors.New("reconcile: the snapshot kept changing while changes were applied")
+}
+
+// snapshotOf returns the data of state, which matches the snapshot file with
+// stamp, as something the caller may keep while state changes. That is the view
+// if it is a copy of state. A view with the same stamp but another origin can
+// differ in how it holds an empty list.
+func (e *Engine) snapshotOf(stamp fileStamp, state *crawlState) shoko.Snapshot {
+	e.viewMu.Lock()
+	defer e.viewMu.Unlock()
+	if e.view != nil && e.viewStamp == stamp && e.viewOf == state {
+		return e.view.Snapshot
+	}
+	return stateSnapshot(state)
 }
 
 // checkApplicable fails when a full crawl has to commit before changes can be

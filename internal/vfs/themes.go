@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -79,6 +80,8 @@ type themeState struct {
 
 	// mu guards Files and Seen while pairs are synced at the same time.
 	mu sync.Mutex
+	// written is the file this was read from.
+	written []byte
 }
 
 // vfsFolderSignature changes when a file is added to, removed from or renamed
@@ -701,6 +704,7 @@ func (r *Reconciler) readThemeState() (*themeState, error) {
 	if state.Files == nil {
 		state.Files = make(map[string]themeRecord)
 	}
+	state.written = data
 	return state, nil
 }
 
@@ -709,6 +713,9 @@ func (r *Reconciler) writeThemeState(state *themeState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("vfs: encode theme state: %w", err)
+	}
+	if bytes.Equal(append(data, '\n'), state.written) {
+		return nil
 	}
 	tmpFile, err := os.CreateTemp(r.config.Root, ".shokoanime-themes-*")
 	if err != nil {

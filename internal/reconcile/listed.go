@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"time"
+	"unsafe"
 
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 )
@@ -125,11 +126,19 @@ func sameRecords[T any](a, b map[int]T) bool {
 	return true
 }
 
+// identical reports whether two records are copies of one. A record that was not
+// read again still has the lists and pointers it had, so this answers for nearly
+// all of a library in a fraction of the time that comparing what they hold does.
+func identical[T any](a, b *T) bool {
+	size := unsafe.Sizeof(*a)
+	return bytes.Equal(unsafe.Slice((*byte)(unsafe.Pointer(a)), size), unsafe.Slice((*byte)(unsafe.Pointer(b)), size))
+}
+
 // sameRecord reports whether two reads of a record say the same. Those that
 // differ are compared again as stored, since a record from the snapshot has
 // been through JSON, which does not tell an empty list from a missing one.
 func sameRecord[T any](a, b T) bool {
-	if reflect.DeepEqual(a, b) {
+	if identical(&a, &b) || reflect.DeepEqual(a, b) {
 		return true
 	}
 	left, leftErr := json.Marshal(a)

@@ -97,7 +97,8 @@ func Build(snapshot shoko.Snapshot, policy Policy) (Plan, error) {
 	if err := policy.Validate(); err != nil {
 		return Plan{}, err
 	}
-	plan := Plan{Entries: make([]Entry, 0)}
+	plan := Plan{Entries: make([]Entry, 0, len(snapshot.Files))}
+	names := newNames()
 	seenKeys := make(map[string]struct{})
 	groupLayouts := newSnapshotGroupLayouts(snapshot)
 	seriesGroups := newSeriesGroups(snapshot)
@@ -116,7 +117,7 @@ func Build(snapshot shoko.Snapshot, policy Policy) (Plan, error) {
 			if file.IsVariation != variations {
 				continue
 			}
-			plan.addFile(snapshot, policy, file, covered, seenKeys, groupLayouts, seriesGroups)
+			plan.addFile(snapshot, policy, file, covered, seenKeys, groupLayouts, seriesGroups, names)
 		}
 	}
 	sort.Slice(plan.Entries, func(i, j int) bool {
@@ -137,7 +138,7 @@ const linkedOnlyElsewhereMessage = "Shoko links the file only to sources other t
 // addFile adds an entry for each episode the file is linked to. Unless the
 // policy includes variations, a variation is skipped for the episodes in
 // covered: those a file that is not a variation already has a link for.
-func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.File, covered map[int]struct{}, seenKeys map[string]struct{}, groupLayouts map[int]GroupLayout, seriesGroups map[int]int) {
+func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.File, covered map[int]struct{}, seenKeys map[string]struct{}, groupLayouts map[int]GroupLayout, seriesGroups map[int]int, names *names) {
 	skipCovered := file.IsVariation && !policy.IncludeVariations
 	location, ok, diagnostic := chooseLocation(file, policy.ManagedFolderMap)
 	if !ok {
@@ -196,7 +197,7 @@ func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.Fil
 			}
 			groupID := seriesGroups[seriesID]
 			group := snapshot.Groups[groupID]
-			entry := makeEntry(sourceRoot, relative, file, series, seriesID, episode, episodeID, group, groupID, groupLayouts[groupID], snapshot)
+			entry := makeEntry(sourceRoot, relative, file, series, seriesID, episode, episodeID, group, groupID, groupLayouts[groupID], snapshot, names)
 			if _, seen := seenKeys[entry.StableKey]; seen {
 				continue
 			}
@@ -316,14 +317,16 @@ func resolveEpisode(snapshot shoko.Snapshot, seriesID int, reference shoko.Episo
 	return shoko.Episode{}, 0, false
 }
 
-func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series, seriesID int, episode shoko.Episode, episodeID int, group shoko.Group, groupID int, groupLayout GroupLayout, snapshot shoko.Snapshot) Entry {
+func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series, seriesID int, episode shoko.Episode, episodeID int, group shoko.Group, groupID int, groupLayout GroupLayout, snapshot shoko.Snapshot, names *names) Entry {
 	relative = filepath.FromSlash(relative)
 	target := filepath.Join(sourceRoot, relative)
 	ext := filepath.Ext(relative)
-	seriesSegment := rootSegment(cleanSegment(series.Name), series.AniDB.AirYear())
-	if groupID != 0 {
-		seriesSegment = groupRootSegment(snapshot, group, groupID, series)
-	}
+	seriesSegment := names.show(groupID, seriesID, func() string {
+		if groupID != 0 {
+			return groupRootSegment(snapshot, group, groupID, series)
+		}
+		return rootSegment(cleanSegment(series.Name), series.AniDB.AirYear())
+	})
 	groupMarker := ""
 	if groupID != 0 {
 		groupMarker = fmt.Sprintf(" [Shoko Group=%d]", groupID)
@@ -337,7 +340,7 @@ func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series
 		anidbMarker = fmt.Sprintf(" "+AniDBAnimeMarker, series.IDs.AniDB)
 	}
 	suffix := fmt.Sprintf(" - S%02dE%02d%s [Shoko Series=%d]%s [Shoko Episode=%d] [Shoko File=%d]%s", season, number, groupMarker, seriesID, anidbMarker, episodeID, file.ID, ext)
-	name := truncateBytes(fileTitle(series.Name), maxNameBytes-len(suffix)) + suffix
+	name := truncateBytes(names.file(series.Name), maxNameBytes-len(suffix)) + suffix
 	return Entry{
 		StableKey:      stableKey(file.ID, episodeID),
 		LogicalPath:    filepath.Join(seriesSegment, fmt.Sprintf("Season %02d", season), cleanSegment(name)),
@@ -352,6 +355,36 @@ func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series
 		SeasonNumber:   season,
 		EpisodeNumber:  number,
 	}
+}
+
+// names remembers, for one Build, the names that all files of a show or a
+// season share. They depend on nothing else that changes during it.
+type names struct {
+	shows map[[2]int]string
+	files map[string]string
+}
+
+func newNames() *names {
+	return &names{shows: make(map[[2]int]string), files: make(map[string]string)}
+}
+
+func (n *names) show(groupID, seriesID int, name func() string) string {
+	key := [2]int{groupID, seriesID}
+	known, ok := n.shows[key]
+	if !ok {
+		known = name()
+		n.shows[key] = known
+	}
+	return known
+}
+
+func (n *names) file(seriesName string) string {
+	known, ok := n.files[seriesName]
+	if !ok {
+		known = fileTitle(seriesName)
+		n.files[seriesName] = known
+	}
+	return known
 }
 
 func groupRootSegment(snapshot shoko.Snapshot, group shoko.Group, groupID int, current shoko.Series) string {
@@ -467,6 +500,9 @@ func pointerValue(value *int) int {
 
 func cleanSegment(value string) string {
 	value = strings.TrimSpace(value)
+	if utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool { return strings.ContainsRune(`/\:*?"<>|`, r) || unicode.IsControl(r) }) < 0 {
+		return trimSegment(value)
+	}
 	var builder strings.Builder
 	for _, r := range value {
 		switch {
@@ -478,8 +514,12 @@ func cleanSegment(value string) string {
 			builder.WriteRune(r)
 		}
 	}
+	return trimSegment(builder.String())
+}
+
+func trimSegment(value string) string {
 	// Silo's scanner skips dot-prefixed folders, which would hide .hack entirely.
-	value = strings.TrimSpace(strings.Trim(strings.TrimSpace(builder.String()), "."))
+	value = strings.TrimSpace(strings.Trim(strings.TrimSpace(value), "."))
 	if value == "" {
 		return "Unknown"
 	}
