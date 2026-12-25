@@ -37,7 +37,14 @@ type seriesDetails struct {
 
 const detailConcurrency = 8
 
-func fetchSeriesDetails(ctx context.Context, client *shoko.Client, members []shoko.Series) []seriesDetails {
+// detailSource is a shoko.Client, or the shared reads of one show refresh.
+type detailSource interface {
+	SeriesGenres(ctx context.Context, seriesID int) ([]shoko.Tag, error)
+	SeriesCast(ctx context.Context, seriesID int) ([]shoko.Role, error)
+	SeriesTMDBShows(ctx context.Context, seriesID int) ([]shoko.TMDBShow, error)
+}
+
+func fetchSeriesDetails(ctx context.Context, client detailSource, members []shoko.Series) []seriesDetails {
 	details := make([]seriesDetails, len(members))
 	limit := make(chan struct{}, detailConcurrency)
 	var wg sync.WaitGroup
@@ -48,9 +55,11 @@ func fetchSeriesDetails(ctx context.Context, client *shoko.Client, members []sho
 			limit <- struct{}{}
 			defer func() { <-limit }()
 			detail := &details[i]
-			detail.genres, detail.genresErr = client.SeriesGenres(ctx, id)
-			detail.cast, detail.castErr = client.SeriesCast(ctx, id)
+			var parts sync.WaitGroup
+			parts.Go(func() { detail.genres, detail.genresErr = client.SeriesGenres(ctx, id) })
+			parts.Go(func() { detail.cast, detail.castErr = client.SeriesCast(ctx, id) })
 			detail.tmdbShows, detail.tmdbErr = client.SeriesTMDBShows(ctx, id)
+			parts.Wait()
 		}(i, series.IDs.ID)
 	}
 	wg.Wait()
@@ -60,7 +69,7 @@ func fetchSeriesDetails(ctx context.Context, client *shoko.Client, members []sho
 // addShowDetails fills the show-level fields of item. A field whose source
 // could not be fetched for every series is left empty rather than sent
 // incomplete, since Silo replaces lists like the cast as a whole.
-func addShowDetails(ctx context.Context, client *shoko.Client, item *pluginv1.MetadataItem, members []shoko.Series, mainSeriesID int, now time.Time) error {
+func addShowDetails(ctx context.Context, client detailSource, item *pluginv1.MetadataItem, members []shoko.Series, mainSeriesID int, now time.Time) error {
 	if len(members) == 0 {
 		return nil
 	}
