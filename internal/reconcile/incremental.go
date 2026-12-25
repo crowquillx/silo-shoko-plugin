@@ -163,8 +163,9 @@ func (e *Engine) confirm(path string, state *crawlState) bool {
 }
 
 // settledPlan returns the plan of the snapshot on disk, and false unless this
-// process committed it without a failure and the VFS manifest is still the one
-// it wrote. Committing the same snapshot again would then change nothing. It
+// process committed it without a failure, the VFS manifest is still the one it
+// wrote, and the saved theme pairs and the change journal are in order.
+// Committing the same snapshot again would then change nothing. It
 // can otherwise, by trying a link that failed again or by planning with a newer
 // version of the plugin. The caller holds the VFS lock.
 func (e *Engine) settledPlan(locked *vfs.Reconciler) (topology.Plan, bool) {
@@ -172,7 +173,8 @@ func (e *Engine) settledPlan(locked *vfs.Reconciler) (topology.Plan, bool) {
 	manifest, haveManifest := stampFile(vfs.ManifestPath(locked.Root()))
 	e.viewMu.Lock()
 	defer e.viewMu.Unlock()
-	if !haveSnapshot || !haveManifest || e.view == nil || e.viewStamp != snapshot || e.viewManifest != manifest {
+	if !haveSnapshot || !haveManifest || e.view == nil || e.viewStamp != snapshot || e.viewManifest != manifest ||
+		!locked.SettledLocked(e.view.Plan.ThemePairs) {
 		return topology.Plan{}, false
 	}
 	return e.view.Plan, true

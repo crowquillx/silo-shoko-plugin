@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -670,6 +671,19 @@ func sortedKeys[V any](values map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// SettledLocked reports whether the change journal can be read and the saved
+// theme pairs are the given ones. If not, the next reconcile has to run even
+// with no link to change: it saves the pairs again and reports a bad journal.
+// The caller holds WithExclusive.
+func (r *Reconciler) SettledLocked(pairs []topology.ThemePair) bool {
+	if _, err := r.readJournal(); err != nil {
+		return false
+	}
+	// A missing or damaged file reads as one with no pairs.
+	state, err := r.readThemeState()
+	return err == nil && slices.Equal(state.Pairs, pairs)
 }
 
 func (r *Reconciler) themeStatePath() string {
