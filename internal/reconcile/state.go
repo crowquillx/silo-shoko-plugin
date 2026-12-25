@@ -9,12 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 )
 
 const stateVersion = 3
+
+// stateTempPrefix starts the name of a state file that is still being written.
+const stateTempPrefix = ".shokoanime-crawl-state-"
 
 var errStaleState = errors.New("reconcile: stale crawl state")
 
@@ -242,7 +246,7 @@ func saveState(path string, state *crawlState) error {
 	state.Version = stateVersion
 	state.UpdatedAt = time.Now().UTC()
 	directory := filepath.Dir(path)
-	tmpFile, err := os.CreateTemp(directory, ".shokoanime-crawl-state-*")
+	tmpFile, err := os.CreateTemp(directory, stateTempPrefix+"*")
 	if err != nil {
 		return fmt.Errorf("reconcile: create crawl state temp file: %w", err)
 	}
@@ -267,6 +271,22 @@ func saveState(path string, state *crawlState) error {
 		return fmt.Errorf("reconcile: install crawl state: %w", err)
 	}
 	return nil
+}
+
+// removeStateTemps removes the files that saves left in the VFS root when their
+// process was killed, which can be as large as the state. The caller holds the
+// VFS lock, so none of them is still being written. Failing to is no reason to
+// stop a crawl.
+func removeStateTemps(root string) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), stateTempPrefix) {
+			_ = os.Remove(filepath.Join(root, entry.Name()))
+		}
+	}
 }
 
 func clearState(path string) error {

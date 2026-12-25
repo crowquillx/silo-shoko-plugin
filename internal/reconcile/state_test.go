@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -494,6 +496,49 @@ func TestStepThatOnlyReadsAnOldStateShrinksIt(t *testing.T) {
 	t.Fatal("the state never shrank")
 }
 
+func stateTemps(t *testing.T, root string) []string {
+	t.Helper()
+	temps, err := filepath.Glob(filepath.Join(root, stateTempPrefix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return temps
+}
+
+// Only files a save left behind are removed: not the state, nor anything else
+// with a name like theirs.
+func TestRemoveStateTempsKeepsEverythingElse(t *testing.T) {
+	root := t.TempDir()
+	keep := []string{".shokoanime-crawl-state.json", ".shokoanime-snapshot.json", ".shokoanime-manifest.json", "x" + stateTempPrefix + "1"}
+	for _, name := range append([]string{stateTempPrefix + "123", stateTempPrefix + "9"}, keep...) {
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"folder", "link"} {
+		keep = append(keep, stateTempPrefix+name)
+	}
+	if err := os.Mkdir(filepath.Join(root, stateTempPrefix+"folder"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("elsewhere", filepath.Join(root, stateTempPrefix+"link")); err != nil {
+		t.Fatal(err)
+	}
+	removeStateTemps(root)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	slices.Sort(keep)
+	if !slices.Equal(got, keep) {
+		t.Fatalf("left %v, want %v", got, keep)
+	}
+}
+
 // A crawl that is stopped anywhere, by a new process each time, reads nothing
 // twice that was saved, and a save that was cut short does not touch the last
 // one.
@@ -542,9 +587,15 @@ func TestCrawlResumesInANewProcess(t *testing.T) {
 		}
 		phases[string(state.Phase)] = true
 		// What a process killed while saving leaves behind.
-		if err := os.WriteFile(fmt.Sprintf("%s/.shokoanime-crawl-state-%d", root, attempt), []byte(`{"version":3,"files":[{"id":`), 0o600); err != nil {
+		if temps := stateTemps(t, root); len(temps) != 0 {
+			t.Fatalf("the crawl left %v", temps)
+		}
+		if err := os.WriteFile(fmt.Sprintf("%s/%s%d", root, stateTempPrefix, attempt), []byte(`{"version":3,"files":[{"id":`), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if temps := stateTemps(t, root); len(temps) != 0 {
+		t.Fatalf("the crawl left %v", temps)
 	}
 	if len(phases) < 3 {
 		t.Fatalf("the crawl was only stopped in %v", phases)

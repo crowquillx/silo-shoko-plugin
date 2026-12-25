@@ -164,6 +164,7 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 		if err := locked.EnsureRootLocked(); err != nil {
 			return err
 		}
+		removeStateTemps(locked.Root())
 		state, err := loadState(vfs.CrawlStatePath(locked.Root()))
 		if errors.Is(err, errStaleState) {
 			state = nil
