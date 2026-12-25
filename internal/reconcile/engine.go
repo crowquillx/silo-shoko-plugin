@@ -45,6 +45,9 @@ type Engine struct {
 	viewMu    sync.Mutex
 	view      *View
 	viewStamp fileStamp
+	// viewManifest is the VFS manifest that the commit of view wrote, if that
+	// commit left nothing to try again, neither links nor themes.
+	viewManifest fileStamp
 	// unusable is the last snapshot file View read whole and found to be of
 	// another version, of other settings or unfinished. It is compared by
 	// identity too, as a crawl can replace it with a file of the same size
@@ -248,7 +251,7 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 				if err := os.Chtimes(vfs.SnapshotPath(locked.Root()), now, now); err != nil {
 					return fmt.Errorf("reconcile: date crawl snapshot: %w", err)
 				}
-				e.rememberView(locked, state, plan)
+				e.rememberView(locked, state, plan, result)
 				outcome = e.progress(state)
 				outcome.Complete = true
 				outcome.Plan = plan

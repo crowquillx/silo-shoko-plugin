@@ -115,7 +115,7 @@ func NewReconciler(cfg Config) (*Reconciler, error) {
 	return &Reconciler{
 		exclusive:    make(chan struct{}, 1),
 		config:       Config{Root: root, AllowedSourceRoots: roots},
-		manifestPath: filepath.Join(root, ".shokoanime-manifest.json"),
+		manifestPath: ManifestPath(root),
 		journalPath:  ChangeJournalPath(root),
 		statePath:    CrawlStatePath(root),
 		lockPath:     filepath.Join(root, ".shokoanime.lock"),
