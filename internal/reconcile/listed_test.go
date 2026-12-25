@@ -660,6 +660,50 @@ func TestSweepWithNothingNewRetriesFailedLinks(t *testing.T) {
 	}
 }
 
+// An update whose context ends once its links are made, before it syncs the
+// themes, leaves theme pairs unsaved. The next sweep commits again to save
+// them, though nothing changed in Shoko.
+func TestSweepWithNothingNewSavesThemesAnEarlierCommitDidNot(t *testing.T) {
+	fake := listedLibrary(6)
+	// Shows only have themes in folders of their own.
+	fake.files[10050] = fakeFile{path: "Show/1005.mkv", series: 1005, episode: 10050}
+	engine, root := crawled(t, fake)
+	pairs := func() string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, ".shokoanime-themes.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	fake.update(func() { fake.groupNames[1005] = "Renamed" })
+	ctx, cancel := context.WithCancel(context.Background())
+	afterReconcileHook = cancel
+	defer func() { afterReconcileHook = nil }()
+	outcome, err := engine.Apply(ctx, Changes{Groups: []int{1005}})
+	if err != nil || changedLinks(outcome) == 0 || outcome.Result.Themes == nil || len(outcome.Result.Themes.Failures) == 0 {
+		t.Fatalf("the update = %+v, %v, want links made and no themes synced", outcome.Result, err)
+	}
+	if strings.Contains(pairs(), "Renamed") {
+		t.Fatal("the theme pairs were saved after the context ended")
+	}
+	afterReconcileHook = nil
+	if _, err := engine.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pairs(), "Renamed") {
+		t.Fatal("the sweep did not save the theme pairs")
+	}
+	// With nothing left to do, sweeps write nothing again.
+	before := written(t, root)
+	if _, err := engine.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if written(t, root) != before {
+		t.Fatal("a sweep after the themes were saved wrote files")
+	}
+}
+
 // A process that has just started cannot tell how the VFS was planned, so its
 // first sweep commits, and the ones after it do not.
 func TestFirstSweepOfAProcessCommits(t *testing.T) {

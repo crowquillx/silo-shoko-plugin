@@ -127,7 +127,7 @@ func (e *Engine) rememberView(locked *vfs.Reconciler, state *crawlState, plan to
 	}
 	view := &View{Snapshot: stateSnapshot(state), Plan: plan, CommittedAt: time.Unix(0, stamp.modified)}
 	var manifest fileStamp
-	if len(result.Failures) == 0 {
+	if len(result.Failures) == 0 && (result.Themes == nil || len(result.Themes.Failures) == 0) {
 		manifest, _ = stampFile(vfs.ManifestPath(locked.Root()))
 	}
 	e.viewMu.Lock()

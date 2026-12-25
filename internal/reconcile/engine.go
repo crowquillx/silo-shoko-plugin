@@ -46,7 +46,7 @@ type Engine struct {
 	view      *View
 	viewStamp fileStamp
 	// viewManifest is the VFS manifest that the commit of view wrote, if that
-	// commit left nothing to try again.
+	// commit left nothing to try again, neither links nor themes.
 	viewManifest fileStamp
 	// unusable is the last snapshot file View read whole and found to be of
 	// another version, of other settings or unfinished. It is compared by
