@@ -110,7 +110,14 @@ func ThemePairs(entries []Entry) []ThemePair {
 			pairs = append(pairs, ThemePair{VFSDir: member.vfsDir, SourceDir: dir})
 		}
 	}
-	sort.Slice(pairs, func(i, j int) bool { return pairs[i].VFSDir < pairs[j].VFSDir })
+	// Groups that share a name can give one folder several pairs. The same one
+	// has to come last each time, or the folder's theme files come and go.
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].VFSDir != pairs[j].VFSDir {
+			return pairs[i].VFSDir < pairs[j].VFSDir
+		}
+		return pairs[i].SourceDir < pairs[j].SourceDir
+	})
 	return pairs
 }
 
