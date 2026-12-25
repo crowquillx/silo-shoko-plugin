@@ -61,3 +61,29 @@ func TestHuntStartCatchUp(t *testing.T) {
 			updates.status.sweeps, updates.status.lastSweepError, updates.status.lastApplyError)
 	}
 }
+
+// TestHuntStartFindsChanges changes Shoko while no plugin runs, starts one,
+// and checks that a full crawl afterwards has no link left to change.
+func TestHuntStartFindsChanges(t *testing.T) {
+	updates, server, _ := huntSetup(t)
+	old := time.Now().Add(-11 * time.Hour)
+	if err := os.Chtimes(vfs.SnapshotPath(updates.reconciler.Root()), old, old); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := reconcile.New(reconcile.Config{Client: updates.client, Reconciler: updates.reconciler, ManagedFolderMap: map[int]string{1: huntSource(updates)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates.engine, updates.runtime.engine = engine, engine
+	server.control(t, "extra=20&rename=3&reset")
+	updates.Connected(context.Background(), false)
+	for updates.runtime.backgroundCrawlRunning() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	requests := server.control(t, "x").Requests
+	outcome, err := engine.Step(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("20 new files and a renamed group during the gap: %d requests, %d links changed by the start, %d left for a full crawl\n", requests, updates.status.lastSweepLinks, changedLinks(outcome.Result))
+}

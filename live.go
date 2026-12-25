@@ -217,10 +217,13 @@ func (l *liveUpdates) Connected(ctx context.Context, reconnect bool) {
 	if l.runtime.backgroundCrawlRunning() {
 		return
 	}
-	// A dropped connection is usually short, and a sweep finds what changed
-	// meanwhile for a fraction of a crawl's cost. A process that has just
-	// started may have missed far more, so it crawls.
-	if reconnect && info.Exists && l.sweep(ctx) {
+	// A sweep finds what changed meanwhile for a fraction of a crawl's cost,
+	// however long the gap was. In a process that has just started it also
+	// plans the VFS again, for a new version of the plugin. What a sweep leaves
+	// out, such as renumbered episodes and damaged links, is left to the
+	// reconcile task's daily crawl. Without a snapshot, or if the sweep fails,
+	// it crawls.
+	if info.Exists && l.sweep(ctx) {
 		return
 	}
 	if ctx.Err() != nil || l.runtime.backgroundCrawlRunning() {
