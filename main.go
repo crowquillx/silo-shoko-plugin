@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	goruntime "runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -723,11 +724,18 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 		if err != nil {
 			return nil, err
 		}
+		layout := topology.NewGroupLayout(members)
+		// A numbered season is one series, so only that series is read. Season
+		// zero holds the specials of every series.
+		if season := int(req.GetSeasonNumber()); season != 0 {
+			members = slices.DeleteFunc(members, func(series shoko.Series) bool {
+				return layout.SeasonNumber(series.IDs.ID) != season
+			})
+		}
 		episodesBySeries, err := groupEpisodes(ctx, client.MetadataEpisodes, members)
 		if err != nil {
 			return nil, err
 		}
-		layout := topology.NewGroupLayout(members)
 		response := &pluginv1.GetEpisodesResponse{Episodes: make([]*pluginv1.EpisodeRecord, 0)}
 		for _, series := range layout.OrderedMembers {
 			for _, episode := range episodesBySeries[series.IDs.ID] {
@@ -1633,10 +1641,35 @@ func inBuiltOrder(current, built []shoko.Series) []shoko.Series {
 	return ordered
 }
 
+// groupEpisodes lists the episodes of every member, a few series at a time.
+// Results are taken in member order, so when several series fail the error is
+// always the first member's, and the requests still running are stopped.
 func groupEpisodes(ctx context.Context, list func(context.Context, int) ([]shoko.Episode, error), members []shoko.Series) (map[int][]shoko.Episode, error) {
+	type result struct {
+		episodes []shoko.Episode
+		err      error
+	}
+	results := make([]chan result, len(members))
+	for i := range results {
+		results[i] = make(chan result, 1)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	var next atomic.Int64
+	for range min(detailConcurrency, len(members)) {
+		wg.Go(func() {
+			for i := next.Add(1) - 1; i < int64(len(members)); i = next.Add(1) - 1 {
+				episodes, err := list(ctx, members[i].IDs.ID)
+				results[i] <- result{episodes, err}
+			}
+		})
+	}
 	episodesBySeries := make(map[int][]shoko.Episode, len(members))
-	for _, series := range members {
-		episodes, err := list(ctx, series.IDs.ID)
+	for i, series := range members {
+		fetched := <-results[i]
+		episodes, err := fetched.episodes, fetched.err
 		if shoko.IsNotFound(err) || shoko.IsHidden(err) {
 			// A series Shoko just removed, or now hides from the API key's
 			// user, still holds its season in the VFS until the change is

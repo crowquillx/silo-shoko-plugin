@@ -72,8 +72,9 @@ type View struct {
 
 // View returns the snapshot behind the last commit and its plan. It fails
 // with ErrNoSnapshot when there is none for the current settings. The file is
-// read once per version and without the VFS lock, which a crawl holds for
-// long stretches: the file is only ever replaced whole.
+// read once per version, usable or not, and without the VFS lock, which a crawl
+// holds for long stretches: the file is only ever replaced whole. A file that
+// could not be read or decoded is read again on the next call.
 func (e *Engine) View() (*View, error) {
 	if e == nil || e.reconciler == nil {
 		return nil, errors.New("reconcile: engine is not configured")
@@ -81,20 +82,30 @@ func (e *Engine) View() (*View, error) {
 	path := vfs.SnapshotPath(e.reconciler.Root())
 	e.viewMu.Lock()
 	defer e.viewMu.Unlock()
-	if stamp, ok := stampFile(path); !ok {
+	info, err := os.Lstat(path)
+	if err != nil {
 		e.view = nil
 		return nil, ErrNoSnapshot
-	} else if e.view != nil && e.viewStamp == stamp {
+	}
+	if e.view != nil && e.viewStamp == stampOf(info) {
 		return e.view, nil
+	}
+	if e.unusable != nil && stampOf(e.unusable) == stampOf(info) && os.SameFile(e.unusable, info) {
+		return nil, ErrNoSnapshot
 	}
 	state, stamp, err := loadStampedState(path)
 	if errors.Is(err, errStaleState) {
+		e.unusable = info
 		return nil, ErrNoSnapshot
 	}
 	if err != nil {
 		return nil, err
 	}
-	if state == nil || state.Fingerprint != e.fingerprint || state.Phase != phaseReady {
+	if state == nil {
+		return nil, ErrNoSnapshot
+	}
+	if state.Fingerprint != e.fingerprint || state.Phase != phaseReady {
+		e.unusable = info
 		return nil, ErrNoSnapshot
 	}
 	snapshot := stateSnapshot(state)
@@ -120,7 +131,7 @@ func (e *Engine) rememberView(locked *vfs.Reconciler, state *crawlState, plan to
 		manifest, _ = stampFile(vfs.ManifestPath(locked.Root()))
 	}
 	e.viewMu.Lock()
-	e.view, e.viewStamp, e.viewManifest = view, stamp, manifest
+	e.view, e.viewStamp, e.viewManifest, e.unusable = view, stamp, manifest, nil
 	e.viewMu.Unlock()
 }
 
