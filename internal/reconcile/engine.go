@@ -153,10 +153,10 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 	if err := e.reconciler.EnsureRoot(); err != nil {
 		return Outcome{}, err
 	}
-	stepCtx := ctx
+	stepCtx := shoko.WithRetries(ctx)
 	var cancel context.CancelFunc
 	if budget > 0 {
-		stepCtx, cancel = context.WithTimeout(ctx, budget)
+		stepCtx, cancel = context.WithTimeout(stepCtx, budget)
 		defer cancel()
 	}
 	var outcome Outcome

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
@@ -915,5 +916,27 @@ func TestManifestSchedulesReconcileDaily(t *testing.T) {
 func TestRuntimeAcceptsTheHostConnection(t *testing.T) {
 	if _, err := (&runtimeServer{}).BindHostBroker(context.Background(), &pluginv1.BindHostBrokerRequest{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Somebody waits for these calls, so a dropped connection is reported at once
+// rather than retried, which could take as long as Shoko then hangs.
+func TestCallsSomebodyWaitsForAreNotRetried(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Length", "20")
+		_, _ = w.Write([]byte(`{"IDs":{"I`))
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	metadata := &metadataServer{runtime: configuredRuntime(t, server.URL, "key", fmt.Sprintf(`{"1":%q}`, t.TempDir()), filepath.Join(t.TempDir(), "vfs"))}
+	if _, err := metadata.Search(context.Background(), &pluginv1.SearchMetadataRequest{Query: "test"}); err == nil || requests.Load() != 1 {
+		t.Errorf("connection test = %v after %d requests, want an error after 1", err, requests.Load())
+	}
+	requests.Store(0)
+	if _, err := metadata.GetMetadata(context.Background(), &pluginv1.GetMetadataRequest{ItemType: "series", ProviderId: "group:5"}); err == nil || requests.Load() != 1 {
+		t.Errorf("metadata = %v after %d requests, want an error after 1", err, requests.Load())
 	}
 }

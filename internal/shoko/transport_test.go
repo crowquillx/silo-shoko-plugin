@@ -70,7 +70,7 @@ func TestReadsAreRetriedWhenTheConnectionDrops(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, `{"ID":1,"Username":"me"}`)
 			})
-			user, err := client.CurrentUser(context.Background())
+			user, err := client.CurrentUser(WithRetries(context.Background()))
 			if err != nil || user.Username != "me" || requests.Load() != maxRetries+1 {
 				t.Fatalf("user = %+v, err = %v after %d requests", user, err, requests.Load())
 			}
@@ -80,7 +80,7 @@ func TestReadsAreRetriedWhenTheConnectionDrops(t *testing.T) {
 			client.httpClient.CloseIdleConnections()
 			requests.Store(0)
 			drops.Store(1000)
-			if _, err := client.CurrentUser(context.Background()); err == nil {
+			if _, err := client.CurrentUser(WithRetries(context.Background())); err == nil {
 				t.Fatal("no error from a server that drops every connection")
 			}
 			if requests.Load() != maxRetries+1 {
@@ -101,7 +101,11 @@ func TestOnlyDroppedReadsAreRetried(t *testing.T) {
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, `{"ID":`)
 	})
-	ctx := context.Background()
+	ctx := WithRetries(context.Background())
+	if _, err := client.CurrentUser(context.Background()); err == nil || requests.Load() != 1 {
+		t.Fatalf("a dropped read without retries = %v after %d requests, want an error after 1", err, requests.Load())
+	}
+	requests.Store(0)
 	if err := client.MarkEpisodeWatched(ctx, 1); err == nil || requests.Load() != 1 {
 		t.Fatalf("a dropped write = %v after %d requests, want an error after 1", err, requests.Load())
 	}
@@ -146,7 +150,7 @@ func TestReadsAreNotRetriedWhenShokoIsOff(t *testing.T) {
 		_, err := net.Dial("tcp", address)
 		return nil, err
 	})
-	if _, err := client.ManagedFolders(context.Background()); err == nil || attempts != 1 {
+	if _, err := client.ManagedFolders(WithRetries(context.Background())); err == nil || attempts != 1 {
 		t.Fatalf("refused connection = %v after %d attempts, want an error after 1", err, attempts)
 	}
 
@@ -156,7 +160,7 @@ func TestReadsAreNotRetriedWhenShokoIsOff(t *testing.T) {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})
-	if _, err := client.ManagedFolders(context.Background()); err == nil || attempts != 1 {
+	if _, err := client.ManagedFolders(WithRetries(context.Background())); err == nil || attempts != 1 {
 		t.Fatalf("hanging server = %v after %d attempts, want an error after 1", err, attempts)
 	}
 }
@@ -169,7 +173,7 @@ func TestRetriesDoNotMultiplyTheWait(t *testing.T) {
 		started, deadlines = append(started, time.Now()), append(deadlines, deadline)
 		return nil, io.ErrUnexpectedEOF
 	})
-	if _, err := client.CurrentUser(context.Background()); !errors.Is(err, io.ErrUnexpectedEOF) {
+	if _, err := client.CurrentUser(WithRetries(context.Background())); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("err = %v, want the dropped connection", err)
 	}
 	if len(deadlines) != maxRetries+1 {
@@ -179,6 +183,10 @@ func TestRetriesDoNotMultiplyTheWait(t *testing.T) {
 		if later, waited := deadlines[i].Sub(deadlines[0]), started[i].Sub(started[0]); later > waited/2 {
 			t.Errorf("attempt %d started %v after the first and may end %v after it", i+1, waited, later)
 		}
+		// A slow reply to a retry still gets nearly all of the time.
+		if left := deadlines[i].Sub(started[i]); left < 40*time.Second {
+			t.Errorf("attempt %d has only %v for its reply", i+1, left)
+		}
 	}
 
 	// A server that answers slowly and then drops is not asked again.
@@ -186,13 +194,13 @@ func TestRetriesDoNotMultiplyTheWait(t *testing.T) {
 	retryWindow = 0
 	defer func() { retryWindow = old }()
 	deadlines = nil
-	if _, err := client.CurrentUser(context.Background()); err == nil || len(deadlines) != 1 {
+	if _, err := client.CurrentUser(WithRetries(context.Background())); err == nil || len(deadlines) != 1 {
 		t.Fatalf("slow drop = %v after %d attempts, want an error after 1", err, len(deadlines))
 	}
 }
 
 func TestCanceledReadIsNotRetried(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(WithRetries(context.Background()))
 	defer cancel()
 	attempts := 0
 	client := fakeTransportClient(t, 0, func(*http.Request) (*http.Response, error) {

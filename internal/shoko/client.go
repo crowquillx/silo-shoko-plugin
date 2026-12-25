@@ -150,15 +150,27 @@ func (c *Client) get(ctx context.Context, endpoint string, query url.Values, dst
 	return c.fetch(ctx, c.resolve(endpoint, query), endpoint, dst)
 }
 
+type retryKey struct{}
+
+// WithRetries returns a context whose reads are sent again when their
+// connection drops. It is for work in the background, which would otherwise
+// stop until it is next started. A call somebody waits for, such as the
+// connection test, goes without: its error is worth more now than a reply that
+// may take the client's whole timeout.
+func WithRetries(ctx context.Context) context.Context {
+	return context.WithValue(ctx, retryKey{}, true)
+}
+
 // fetch sends an authenticated GET to target and decodes the JSON response.
-// endpoint names the request in errors. A read whose connection drops is sent
-// again, all within the HTTP client's timeout for one request.
+// endpoint names the request in errors. With WithRetries, a read whose
+// connection drops is sent again, all within the HTTP client's timeout for one
+// request.
 func (c *Client) fetch(ctx context.Context, target, endpoint string, dst any) error {
 	start := time.Now()
 	httpClient := *c.httpClient
 	for retry := 0; ; retry++ {
 		err := c.do(ctx, &httpClient, http.MethodGet, target, endpoint, dst)
-		if retry == maxRetries || !connectionDropped(err) || time.Since(start) > retryWindow {
+		if ctx.Value(retryKey{}) == nil || retry == maxRetries || !connectionDropped(err) || time.Since(start) > retryWindow {
 			return err
 		}
 		// Between half and one and a half times the delay, so requests that

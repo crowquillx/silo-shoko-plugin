@@ -106,13 +106,49 @@ func (f *crawlFixture) complete(t *testing.T) {
 	}
 }
 
+// cutReply sends half of a reply and closes the connection.
+func cutReply(w http.ResponseWriter) {
+	w.Header().Set("Content-Length", "20")
+	_, _ = w.Write([]byte(`{"ids":{"i`))
+	_ = http.NewResponseController(w).Flush()
+	panic(http.ErrAbortHandler)
+}
+
+func TestUpdatesSurviveDroppedConnections(t *testing.T) {
+	drop := false
+	seen := make(map[string]int) // how often a path was read since drop was set
+	var mu sync.Mutex
+	f := newCrawlFixture(t, func(w http.ResponseWriter, r *http.Request, path string, nth int) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !drop {
+			return true
+		}
+		if seen[path]++; seen[path] == 1 {
+			cutReply(w)
+		}
+		return true
+	})
+	f.complete(t)
+	drops := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		drop, seen = true, make(map[string]int)
+	}
+	drops()
+	if _, err := f.engine.Apply(context.Background(), Changes{Files: []int{1}, Series: []int{2}, Groups: []int{3}}); err != nil {
+		t.Errorf("Apply = %v", err)
+	}
+	drops()
+	if _, err := f.engine.Sweep(context.Background()); err != nil {
+		t.Errorf("Sweep = %v", err)
+	}
+}
+
 func TestStepSurvivesDroppedConnections(t *testing.T) {
 	f := newCrawlFixture(t, func(w http.ResponseWriter, r *http.Request, path string, nth int) bool {
 		if nth == 1 { // every request loses its connection once, half-way
-			w.Header().Set("Content-Length", "20")
-			_, _ = w.Write([]byte(`{"ids":{"i`))
-			_ = http.NewResponseController(w).Flush()
-			panic(http.ErrAbortHandler)
+			cutReply(w)
 		}
 		return true
 	})

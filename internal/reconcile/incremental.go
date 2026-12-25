@@ -199,6 +199,7 @@ func (e *Engine) loadSnapshot(locked *vfs.Reconciler) (*crawlState, fileStamp, e
 // held up by a large batch. If another commit lands meanwhile, the changes
 // are read again on top of it.
 func (e *Engine) Apply(ctx context.Context, changes Changes) (Outcome, error) {
+	ctx = shoko.WithRetries(ctx)
 	return e.update(ctx, func(state *crawlState) error {
 		return e.refresh(ctx, state, changes)
 	})
@@ -213,6 +214,7 @@ func (e *Engine) Apply(ctx context.Context, changes Changes) (Outcome, error) {
 // that change. Changes to the episodes of a series whose files did not change
 // are left to a full crawl. It fails as Apply does.
 func (e *Engine) Sweep(ctx context.Context) (Outcome, error) {
+	ctx = shoko.WithRetries(ctx)
 	return e.update(ctx, func(state *crawlState) error {
 		return e.sweep(ctx, state)
 	})
