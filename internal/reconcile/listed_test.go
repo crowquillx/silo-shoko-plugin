@@ -704,6 +704,72 @@ func TestSweepWithNothingNewSavesThemesAnEarlierCommitDidNot(t *testing.T) {
 	}
 }
 
+// A sweep repairs the file of theme pairs when it is gone or damaged, though
+// nothing changed in Shoko, also as the first one after a restart.
+func TestSweepWithNothingNewRepairsTheThemeFile(t *testing.T) {
+	fake := listedLibrary(6)
+	// Shows only have themes in folders of their own.
+	fake.files[10050] = fakeFile{path: "Show/1005.mkv", series: 1005, episode: 10050}
+	engine, root := crawled(t, fake)
+	path := filepath.Join(root, ".shokoanime-themes.json")
+	pairs := func() string {
+		var state struct {
+			Pairs []map[string]string `json:"pairs"`
+		}
+		if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &state) != nil {
+			return ""
+		}
+		return fmt.Sprint(state.Pairs)
+	}
+	want := pairs()
+	if !strings.Contains(want, "Group 1005") {
+		t.Fatalf("pairs = %s, want one for group 1005", want)
+	}
+	damage := map[string]func() error{
+		"missing":  func() error { return os.Remove(path) },
+		"corrupt":  func() error { return os.WriteFile(path, []byte("{"), 0o644) },
+		"no pairs": func() error { return os.WriteFile(path, []byte(`{"version":1,"pairs":[]}`), 0o644) },
+	}
+	for name, breakIt := range damage {
+		for _, restart := range []bool{false, true} {
+			if restart {
+				var err error
+				if engine, err = New(Config{Client: engine.client, Reconciler: engine.reconciler, ManagedFolderMap: engine.managedFolderMap}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := breakIt(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := engine.Sweep(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := pairs(); got != want {
+				t.Errorf("%s, restart %v: pairs = %s, want %s", name, restart, got, want)
+			}
+			before := written(t, root)
+			if _, err := engine.Sweep(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if written(t, root) != before {
+				t.Errorf("%s, restart %v: a sweep after the repair wrote files", name, restart)
+			}
+		}
+	}
+}
+
+// A sweep reports a change journal it cannot read, though it has no change to
+// add to it.
+func TestSweepWithNothingNewReportsABadJournal(t *testing.T) {
+	engine, root := crawled(t, listedLibrary(6))
+	if err := os.WriteFile(vfs.ChangeJournalPath(root), []byte("{\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Sweep(context.Background()); err == nil || !strings.Contains(err.Error(), "change journal") {
+		t.Fatalf("Sweep = %v, want an error about the change journal", err)
+	}
+}
+
 // A process that has just started cannot tell how the VFS was planned, so its
 // first sweep commits, and the ones after it do not.
 func TestFirstSweepOfAProcessCommits(t *testing.T) {
