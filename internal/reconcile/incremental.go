@@ -796,7 +796,7 @@ func fetchAll[T any](ctx context.Context, limit int, ids []int, get func(context
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
-			case shoko.IsNotFound(err) || shoko.IsHidden(err):
+			case isMissing(err):
 				results[id] = fetched[T]{missing: true}
 			case err != nil:
 				if firstErr == nil {

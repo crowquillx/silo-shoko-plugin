@@ -400,6 +400,7 @@ type seriesFetch struct {
 	id       int
 	series   shoko.Series
 	episodes []shoko.Episode
+	missing  bool
 	err      error
 }
 
@@ -424,8 +425,11 @@ func (e *Engine) fetchSeries(ctx context.Context, state *crawlState) error {
 			}
 			continue
 		}
-		state.Series[item.id] = storedSeries(item.series)
 		state.SeriesDone[item.id] = true
+		if item.missing {
+			continue
+		}
+		state.Series[item.id] = storedSeries(item.series)
 		for _, episode := range item.episodes {
 			if episode.IDs.ID > 0 {
 				state.Episodes[episode.IDs.ID] = storedEpisode(episode)
@@ -443,10 +447,11 @@ func (e *Engine) fetchSeries(ctx context.Context, state *crawlState) error {
 }
 
 type groupFetch struct {
-	id     int
-	group  shoko.Group
-	series []shoko.Series
-	err    error
+	id      int
+	group   shoko.Group
+	series  []shoko.Series
+	missing bool
+	err     error
 }
 
 func (e *Engine) prepareGroups(state *crawlState) {
@@ -499,6 +504,10 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 			}
 			continue
 		}
+		if item.missing {
+			state.GroupDone[item.id] = true
+			continue
+		}
 		state.Groups[item.id] = storedGroup(item.group)
 		// Keep Shoko's order: it decides the group's season numbers.
 		memberIDs := make([]int, 0, len(item.series))
@@ -526,10 +535,16 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 func (e *Engine) fetchGroupBatch(ctx context.Context, ids []int) []groupFetch {
 	resultList := lookUp(ctx, e.concurrency, ids, func(id int) (groupFetch, error) {
 		group, err := e.client.Group(ctx, id)
+		if isMissing(err) {
+			return groupFetch{id: id, missing: true}, nil
+		}
 		if err != nil {
 			return groupFetch{id: id, err: err}, err
 		}
 		series, err := e.client.GroupSeries(ctx, id)
+		if isMissing(err) {
+			return groupFetch{id: id, missing: true}, nil
+		}
 		return groupFetch{id: id, group: group, series: series, err: err}, err
 	})
 	sort.Slice(resultList, func(i, j int) bool { return resultList[i].id < resultList[j].id })
@@ -539,14 +554,28 @@ func (e *Engine) fetchGroupBatch(ctx context.Context, ids []int) []groupFetch {
 func (e *Engine) fetchSeriesBatch(ctx context.Context, ids []int) []seriesFetch {
 	resultList := lookUp(ctx, e.concurrency, ids, func(id int) (seriesFetch, error) {
 		series, err := e.client.Series(ctx, id)
+		if isMissing(err) {
+			return seriesFetch{id: id, missing: true}, nil
+		}
 		if err != nil {
 			return seriesFetch{id: id, err: err}, err
 		}
 		episodes, err := e.client.Episodes(ctx, id)
+		if isMissing(err) {
+			return seriesFetch{id: id, missing: true}, nil
+		}
 		return seriesFetch{id: id, series: series, episodes: episodes, err: err}, err
 	})
 	sort.Slice(resultList, func(i, j int) bool { return resultList[i].id < resultList[j].id })
 	return resultList
+}
+
+// isMissing reports whether err means that Shoko has no such entry, or none the
+// API key's user may see. The crawl leaves the entry out, as an incremental
+// update does: the file list it came from is saved, so failing would ask for
+// the same entry again on every later step.
+func isMissing(err error) bool {
+	return shoko.IsNotFound(err) || shoko.IsHidden(err)
 }
 
 // lookUp calls fetch for ids in order, starting the next one as soon as one of
@@ -582,6 +611,7 @@ func lookUp[T any](ctx context.Context, workers int, ids []int, fetch func(id in
 type episodeFetch struct {
 	id      int
 	episode shoko.Episode
+	missing bool
 	err     error
 }
 
@@ -603,6 +633,10 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 	for _, id := range pending {
 		go func(id int) {
 			episode, err := e.client.Episode(ctx, id)
+			if isMissing(err) {
+				results <- episodeFetch{id: id, missing: true}
+				return
+			}
 			results <- episodeFetch{id: id, episode: episode, err: err}
 		}(id)
 	}
@@ -619,8 +653,11 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 			}
 			continue
 		}
-		state.Episodes[item.id] = storedEpisode(item.episode)
 		state.EpisodeDone[item.id] = true
+		if item.missing {
+			continue
+		}
+		state.Episodes[item.id] = storedEpisode(item.episode)
 		parent := item.episode.IDs.ParentSeries
 		if parent > 0 && !containsID(state.SeriesIDs, parent) {
 			state.SeriesIDs = appendUnique(state.SeriesIDs, parent)
