@@ -39,6 +39,9 @@ const (
 	listStepTimeout   = time.Minute
 )
 
+// copyTimeout bounds one copy, which goes on when its callers have given up.
+const copyTimeout = 2 * time.Minute
+
 // Config names the bucket. Objects are written with path-style addressing,
 // which Garage, MinIO and AWS all accept.
 type Config struct {
@@ -236,24 +239,35 @@ func (s *Store) ensure(ctx context.Context, key, imageID string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	if running, ok := s.pending[key]; ok {
-		s.mu.Unlock()
-		select {
-		case <-running.done:
-			return running.err
-		case <-ctx.Done():
-			return ctx.Err()
+	current, running := s.pending[key]
+	if !running {
+		// A canceled batch still asks for its remaining images.
+		if err := ctx.Err(); err != nil {
+			s.mu.Unlock()
+			return err
 		}
-	}
-	current := &upload{done: make(chan struct{})}
-	s.pending[key] = current
-	s.checks++
-	if !s.listing && s.nextListStep() {
-		s.listing = true
-		go s.list()
+		current = &upload{done: make(chan struct{})}
+		s.pending[key] = current
+		s.checks++
+		if !s.listing && s.nextListStep() {
+			s.listing = true
+			go s.list()
+		}
+		// The shared upload must not end because the first caller gave up.
+		go s.upload(context.WithoutCancel(ctx), current, key, imageID)
 	}
 	s.mu.Unlock()
+	select {
+	case <-current.done:
+		return current.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
+func (s *Store) upload(ctx context.Context, current *upload, key, imageID string) {
+	ctx, cancel := context.WithTimeout(ctx, copyTimeout)
+	defer cancel()
 	current.err = s.copy(ctx, key, imageID)
 	s.mu.Lock()
 	delete(s.pending, key)
@@ -262,7 +276,6 @@ func (s *Store) ensure(ctx context.Context, key, imageID string) error {
 	}
 	s.mu.Unlock()
 	close(current.done)
-	return current.err
 }
 
 func (s *Store) copy(ctx context.Context, key, imageID string) error {

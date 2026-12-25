@@ -64,6 +64,9 @@ type runtimeServer struct {
 	// whether that sync is still running.
 	lastThemeSync time.Time
 	themeSyncing  atomic.Bool
+	// failingThemes holds what the last theme sync of a poll could not sync.
+	// Only that sync, of which one runs at a time, uses it.
+	failingThemes map[string]bool
 
 	// configureMu is held by Configure from start to end, so that overlapping
 	// calls cannot leave the plugin with settings from both.
@@ -112,7 +115,8 @@ const showPosterTTL = 10 * time.Minute
 
 // showPoster returns the opaque path of the poster chosen for a group with the
 // Season Posters Shoko plugin, or "" when there is none. A failed lookup is
-// logged and treated as none, so show metadata never depends on that plugin.
+// logged and keeps the last list read, or none, so show metadata never depends
+// on that plugin.
 func (s *runtimeServer) showPoster(ctx context.Context, client *shoko.Client, groupID int) string {
 	return seasonPostersPath(s.seasonPosters(ctx, client, groupID).Show)
 }
@@ -136,8 +140,11 @@ func (s *runtimeServer) seasonPosters(ctx context.Context, client *shoko.Client,
 			if ctx.Err() != nil {
 				return shoko.ShowPoster{}
 			}
-			fmt.Fprintf(os.Stderr, "shokoanime: using group posters, Season Posters lookup failed: %v\n", err)
 			posters = nil
+			if s.postersClient == client {
+				posters = s.posters
+			}
+			fmt.Fprintf(os.Stderr, "shokoanime: Season Posters lookup failed, using the %d choices already known: %v\n", len(posters), err)
 		}
 		s.posters, s.postersClient, s.postersFetched = posters, client, now
 	}
@@ -1365,7 +1372,18 @@ func (s *runtimeServer) startThemeSync(reconciler *vfs.Reconciler) {
 			fmt.Fprintf(os.Stderr, "shokoanime: theme sync failed: %v\n", err)
 			return
 		}
-		logThemeFailures(themes)
+		// What cannot be synced, such as to a read-only media folder, is tried
+		// at every one of these syncs, but logged only when it first fails.
+		failing := make(map[string]bool, len(themes.Failures))
+		var fresh vfs.ThemeResult
+		for _, failure := range themes.Failures {
+			failing[failure.LogicalPath] = true
+			if !s.failingThemes[failure.LogicalPath] {
+				fresh.Failures = append(fresh.Failures, failure)
+			}
+		}
+		s.failingThemes = failing
+		logThemeFailures(fresh)
 	}()
 }
 

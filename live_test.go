@@ -722,3 +722,75 @@ func TestLiveUpdatesCheckAfterADropWhenTheVFSWasBuiltLater(t *testing.T) {
 		t.Fatalf("snapshot = %+v, %v, want one that was just checked", info, err)
 	}
 }
+
+// A crawl may be past the folder of a change that was missed while the
+// connection was down, so a check follows it.
+func TestLiveUpdatesCheckAfterACrawlThatRanDuringADrop(t *testing.T) {
+	ctx := context.Background()
+	fixture := newLiveFixture(t)
+	if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	fixture.updates.status = &liveStatus{}
+	fixture.updates.Connected(ctx, false)
+	fixture.runtime.crawlMu.Lock()
+	fixture.runtime.crawlCancel = func() {}
+	fixture.runtime.crawlMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fixture.updates.Connected(ctx, true)
+	}()
+	for fixture.updates.connects.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	fixture.mu.Lock()
+	fixture.group = 5
+	fixture.mu.Unlock()
+	fixture.runtime.crawlMu.Lock()
+	fixture.runtime.crawlCancel = nil
+	fixture.runtime.crawlMu.Unlock()
+	<-done
+	if group, ok := fixture.updates.engine.GroupMembers(5); !ok || len(group) != 1 {
+		t.Fatal("the change the crawl missed was not found")
+	}
+}
+
+// A crawl that was interrupted before the change was missed does not read it
+// again when it goes on, so a check follows it too.
+func TestLiveUpdatesCheckAfterResumingACrawl(t *testing.T) {
+	ctx := context.Background()
+	fixture := newLiveFixture(t)
+	if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	// A budget this short reads all of Shoko but leaves the commit for later.
+	if outcome, err := fixture.updates.engine.Step(ctx, 1400*time.Millisecond); err != nil || outcome.Complete {
+		t.Fatalf("complete = %v, %v, want a pending crawl", outcome.Complete, err)
+	}
+	fixture.mu.Lock()
+	fixture.group = 5
+	fixture.mu.Unlock()
+	fixture.updates.Connected(ctx, true)
+	fixture.waitForCrawl(t)
+	if group, ok := fixture.updates.engine.GroupMembers(5); !ok || len(group) != 1 {
+		t.Fatal("the change the crawl missed was not found")
+	}
+}
+
+// A poster change found while the VFS cannot be described is not forgotten.
+func TestPosterChangeWaitsForTheSnapshot(t *testing.T) {
+	ctx := context.Background()
+	fixture := newLiveFixture(t)
+	before, after := map[int]shoko.ShowPoster{}, map[int]shoko.ShowPoster{3: {Show: "new"}}
+	if fixture.updates.refreshPosters(ctx, before, after) {
+		t.Fatal("a change was dealt with before there was a snapshot")
+	}
+	if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !fixture.updates.refreshPosters(ctx, before, after) {
+		t.Fatal("the change was not dealt with")
+	}
+	fixture.waitForRefreshes(t, 1)
+}

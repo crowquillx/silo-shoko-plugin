@@ -358,3 +358,116 @@ func TestChangedThemeSyncWritesBackWhatWasWrittenIntoTheVFS(t *testing.T) {
 		t.Fatalf("sync after write-back changed something: %#v", result)
 	}
 }
+
+// A folder that cannot be read has not lost its themes.
+func TestUnreadableMediaFolderRemovesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	for name, folder := range map[string]string{"show folder": ".", "theme folder": "theme-music"} {
+		t.Run(name, func(t *testing.T) {
+			f := newThemeFixture(t)
+			write(t, filepath.Join(f.show, "theme-music", "op.mp3"), "theme")
+			f.sync(f.pair())
+			unreadable := filepath.Join(f.show, folder)
+			if err := os.Chmod(unreadable, 0o300); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+			if result := f.sync(); result.Removed != 0 || len(result.Failures) != 1 {
+				t.Fatalf("result = %#v", result)
+			}
+			regularFile(t, filepath.Join(f.vfsShow, "theme-music", "op.mp3"))
+		})
+	}
+}
+
+// Polls keep trying a theme that could not be written back.
+func TestChangedThemeSyncRetriesOnceTheMediaFolderIsBack(t *testing.T) {
+	changed := func(f *themeFixture) ThemeResult {
+		t.Helper()
+		result, err := f.reconciler.SyncChangedThemes(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	t.Run("offline", func(t *testing.T) {
+		f := newThemeFixture(t)
+		f.sync(f.pair())
+		if err := os.Rename(f.show, f.show+".offline"); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(f.vfsShow, "theme.mp3"), "downloaded")
+		if result := changed(f); result.WrittenBack != 0 {
+			t.Fatalf("sync while offline = %#v", result)
+		}
+		if err := os.Rename(f.show+".offline", f.show); err != nil {
+			t.Fatal(err)
+		}
+		if result := changed(f); result.WrittenBack != 1 {
+			t.Fatalf("sync once back = %#v", result)
+		}
+	})
+	t.Run("copy failed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root writes to every folder")
+		}
+		f := newThemeFixture(t)
+		f.sync(f.pair())
+		if err := os.Chmod(f.show, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(f.show, 0o755) })
+		write(t, filepath.Join(f.vfsShow, "theme.mp3"), "downloaded")
+		if result := changed(f); len(result.Failures) != 1 {
+			t.Fatalf("sync to a read-only folder = %#v", result)
+		}
+		if err := os.Chmod(f.show, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if result := changed(f); result.WrittenBack != 1 {
+			t.Fatalf("sync once writable = %#v", result)
+		}
+	})
+	t.Run("written during a sync", func(t *testing.T) {
+		f := newThemeFixture(t)
+		write(t, filepath.Join(f.show, "theme.mp3"), "from media")
+		late := filepath.Join(f.vfsShow, "theme.ogg")
+		hookLink(t, func(source string) {
+			if source == filepath.Join(f.show, "theme.mp3") {
+				write(t, late, "downloaded")
+			}
+		})
+		f.sync(f.pair())
+		if result := changed(f); result.WrittenBack != 1 {
+			t.Fatalf("next sync = %#v", result)
+		}
+	})
+}
+
+func TestThemesWrittenIntoTheVFSInAnotherCase(t *testing.T) {
+	f := newThemeFixture(t)
+	f.sync(f.pair())
+	top, inside := filepath.Join(f.vfsShow, "Theme.MP3"), filepath.Join(f.vfsShow, "Theme-Music", "op.mp3")
+	write(t, top, "top")
+	write(t, inside, "opening")
+	if result := f.sync(); result.WrittenBack != 2 || len(result.Failures) != 0 {
+		t.Fatalf("result = %#v", result)
+	}
+	if read(t, filepath.Join(f.show, "theme.mp3")) != "top" || read(t, filepath.Join(f.show, "theme-music", "op.mp3")) != "opening" {
+		t.Fatal("themes were not written back")
+	}
+	if again := f.sync(); again.WrittenBack != 0 || again.Linked != 0 || len(again.Failures) != 0 {
+		t.Fatalf("second sync changed something: %#v", again)
+	}
+	// A theme replaced in the media folder replaces the file as it is spelled.
+	replacement := filepath.Join(f.media, "replacement.mp3")
+	write(t, replacement, "new and longer")
+	if err := os.Rename(replacement, filepath.Join(f.show, "theme.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	if result := f.sync(); result.Linked != 1 || read(t, top) != "new and longer" {
+		t.Fatalf("result = %#v", result)
+	}
+}

@@ -510,7 +510,7 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 	moved := make(map[int]struct{})
 	for _, file := range state.Files {
 		for id := range fileSeriesIDs(file) {
-			if _, grouped := listedIn[id]; !grouped {
+			if _, grouped := listedIn[id]; !grouped && !state.skipped("series", id) {
 				moved[id] = struct{}{}
 			}
 		}
@@ -708,7 +708,7 @@ func missingEpisodes(state *crawlState) []int {
 				if episode.ID == nil || *episode.ID <= 0 {
 					continue
 				}
-				if _, ok := state.Episodes[*episode.ID]; !ok {
+				if _, ok := state.Episodes[*episode.ID]; !ok && !state.skipped("episode", *episode.ID) {
 					missing[*episode.ID] = struct{}{}
 				}
 			}
@@ -757,7 +757,7 @@ type fetched[T any] struct {
 // fetchAll looks up ids with at most limit requests in flight. A 404 is a
 // result, not an error, and so is a 403: Shoko leaves an entry the user may
 // not see out of its lists, so the VFS leaves it out too. Any other error
-// fails the whole call.
+// fails the whole call and ends the lookups still running.
 func fetchAll[T any](ctx context.Context, limit int, ids []int, get func(context.Context, int) (T, error)) (map[int]fetched[T], error) {
 	results := make(map[int]fetched[T], len(ids))
 	if len(ids) == 0 {
@@ -768,19 +768,22 @@ func fetchAll[T any](ctx context.Context, limit int, ids []int, get func(context
 		firstErr error
 		wg       sync.WaitGroup
 	)
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	slots := make(chan struct{}, limit)
 	for _, id := range ids {
 		select {
 		case slots <- struct{}{}:
-		case <-ctx.Done():
-			wg.Wait()
-			return nil, ctx.Err()
+		case <-workCtx.Done():
+		}
+		if workCtx.Err() != nil {
+			break
 		}
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
 			defer func() { <-slots }()
-			value, err := get(ctx, id)
+			value, err := get(workCtx, id)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -789,6 +792,7 @@ func fetchAll[T any](ctx context.Context, limit int, ids []int, get func(context
 			case err != nil:
 				if firstErr == nil {
 					firstErr = err
+					cancel()
 				}
 			default:
 				results[id] = fetched[T]{value: value}
@@ -796,6 +800,9 @@ func fetchAll[T any](ctx context.Context, limit int, ids []int, get func(context
 		}(id)
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if firstErr != nil {
 		return nil, firstErr
 	}

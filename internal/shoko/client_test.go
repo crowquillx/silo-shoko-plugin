@@ -516,3 +516,84 @@ func TestIsUnreachableMeansNoCompleteReply(t *testing.T) {
 		t.Fatal("a request that worked counts as unreachable")
 	}
 }
+
+func TestImageReportsShokosMessage(t *testing.T) {
+	client := testClient(t, "secret", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "The requested image is not available, secret", http.StatusNotFound)
+	}))
+	_, _, err := client.Image(context.Background(), "gone")
+	if !IsNotFound(err) || !strings.Contains(err.Error(), "not available, [redacted]") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFolderRouteKeepsTheMessageAboutAMissingFolder(t *testing.T) {
+	for _, served := range []string{managedFolderRoute, importFolderRoute} {
+		client := testClient(t, "key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/v3"+served+"/") {
+				http.Error(w, "No Folder entry for the given folderID", http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		for _, last := range []string{managedFolderRoute, importFolderRoute} {
+			client.setFolderRoute(last)
+			_, err := client.FilesForManagedFolder(context.Background(), 3)
+			if !IsNotFound(err) || !strings.Contains(err.Error(), "No Folder entry") {
+				t.Errorf("%s served, %s tried first: err = %v", served, last, err)
+			}
+		}
+	}
+}
+
+func TestFetchGraphLeavesOutWhatIsGone(t *testing.T) {
+	ref := func(series, episode int) FileCrossReference {
+		return FileCrossReference{SeriesID: SeriesCrossReferenceIDs{ID: &series}, EpisodeIDs: []EpisodeCrossReferenceIDs{{ID: &episode}}}
+	}
+	files := []File{{ID: 1, SeriesIDs: []FileCrossReference{ref(1, 101), ref(2, 102), ref(3, 103)}}}
+	status, message := 0, ""
+	refused := ""
+	client := testClient(t, "key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, apiPrefix)
+		if path == refused {
+			http.Error(w, message, status)
+			return
+		}
+		var id int
+		switch {
+		case strings.HasPrefix(path, "/Episode/"):
+			fmt.Sscanf(path, "/Episode/%d", &id)
+			fmt.Fprintf(w, `{"ids":{"id":%d,"parentSeries":%d}}`, id, id-100)
+		case strings.HasSuffix(path, "/Episode"):
+			fmt.Fprint(w, `{"total":0,"list":[]}`)
+		case strings.HasPrefix(path, "/Series/"):
+			fmt.Sscanf(path, "/Series/%d", &id)
+			fmt.Fprintf(w, `{"ids":{"id":%d,"parentGroup":%d}}`, id, id)
+		case strings.HasSuffix(path, "/Series"):
+			fmt.Sscanf(path, "/Group/%d", &id)
+			fmt.Fprintf(w, `[{"ids":{"id":%d,"parentGroup":%d}}]`, id, id)
+		default:
+			fmt.Sscanf(path, "/Group/%d", &id)
+			fmt.Fprintf(w, `{"ids":{"id":%d}}`, id)
+		}
+	}))
+	for _, refused = range []string{"/Series/2", "/Episode/102", "/Group/2", "/Group/2/Series"} {
+		status, message = http.StatusNotFound, "No entry"
+		if _, _, _, _, err := client.FetchGraph(context.Background(), files); err == nil {
+			t.Errorf("%s: a refusal that is not Shoko's was accepted", refused)
+		}
+		for status, message = range map[int]string{
+			http.StatusNotFound:  "No Series entry for the given seriesID",
+			http.StatusForbidden: "Accessing Series is not allowed for the current user",
+		} {
+			groups, _, series, episodes, err := client.FetchGraph(context.Background(), files)
+			if err != nil {
+				t.Errorf("%d %s: %v", status, refused, err)
+				continue
+			}
+			if got := len(groups) + len(series) + len(episodes); got >= 9 || got < 7 {
+				t.Errorf("%d %s: %d groups, %d series, %d episodes", status, refused, len(groups), len(series), len(episodes))
+			}
+		}
+	}
+}

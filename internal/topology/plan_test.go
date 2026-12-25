@@ -365,3 +365,28 @@ func TestBuildReportsAFileLinkedOnlyToOtherSources(t *testing.T) {
 		t.Fatalf("diagnostics = %#v", plan.Diagnostics)
 	}
 }
+
+func TestBuildReportsAnInaccessibleTarget(t *testing.T) {
+	episodeID, seriesID := 42, 7
+	locations := []shoko.Location{{ManagedFolderID: 1, RelativePath: "Show/Episode.mkv"}}
+	snapshot := shoko.Snapshot{
+		Files: []shoko.File{
+			{ID: 9, Locations: locations, SeriesIDs: []shoko.FileCrossReference{{
+				SeriesID:   shoko.SeriesCrossReferenceIDs{ID: &seriesID},
+				EpisodeIDs: []shoko.EpisodeCrossReferenceIDs{{ID: &episodeID}},
+			}}},
+			// A file without a link has no target to report.
+			{ID: 10, Locations: locations},
+		},
+		Series:   map[int]shoko.Series{7: {Name: "Show"}},
+		Episodes: map[int]shoko.Episode{42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 1}}},
+	}
+	plan, err := Build(snapshot, Policy{VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Diagnostic{{FileID: 9, Message: "using an inaccessible Shoko location as a planned target", Severity: "warning"}}
+	if len(plan.Entries) != 1 || !slices.Equal(plan.Diagnostics, want) {
+		t.Fatalf("entries = %d, diagnostics = %#v", len(plan.Entries), plan.Diagnostics)
+	}
+}

@@ -142,6 +142,7 @@ func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.Fil
 		})
 		return
 	}
+	planned := len(plan.Entries)
 	sourceRoot := policy.ManagedFolderMap[location.ManagedFolderID]
 	for _, reference := range file.SeriesIDs {
 		seriesID := 0
@@ -185,6 +186,9 @@ func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.Fil
 				covered[episodeID] = struct{}{}
 			}
 		}
+	}
+	if len(plan.Entries) > planned && !location.IsAccessible {
+		plan.Diagnostics = append(plan.Diagnostics, diagnostic)
 	}
 }
 

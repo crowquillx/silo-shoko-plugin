@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -785,5 +786,29 @@ func TestCommitSyncsThemesAfterTheStepBudget(t *testing.T) {
 	}
 	if outcome.Result.Themes == nil || len(outcome.Result.Themes.Failures) != 0 || outcome.Result.Themes.Linked != 1 {
 		t.Fatalf("themes after a commit that outlasted its step = %#v", outcome.Result.Themes)
+	}
+}
+
+func TestFetchAllStopsAtTheFirstError(t *testing.T) {
+	ids := make([]int, 50)
+	for i := range ids {
+		ids[i] = i + 1
+	}
+	failure := errors.New("no answer")
+	var calls atomic.Int32
+	_, err := fetchAll(context.Background(), 2, ids, func(ctx context.Context, id int) (int, error) {
+		calls.Add(1)
+		if id == 1 {
+			return 0, failure
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(time.Second):
+			return id, nil
+		}
+	})
+	if err != failure || calls.Load() > 3 {
+		t.Fatalf("err = %v after %d lookups", err, calls.Load())
 	}
 }

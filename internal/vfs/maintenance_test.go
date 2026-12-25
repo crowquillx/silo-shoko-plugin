@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -178,5 +180,65 @@ func TestJournalTrimsOldEntries(t *testing.T) {
 	add("f.mkv")
 	if paths, marker, err := reconciler.PollChanges(ctx, "5"); err != nil || len(paths) != 1 || marker != "6" {
 		t.Fatalf("poll after another change = %v, %q, %v", paths, marker, err)
+	}
+}
+
+// An append cut off by a full disk or a crash leaves half a line. The host is
+// told to scan the whole library, since the changes it lost are unknown, and
+// the journal goes on from there.
+func TestJournalRecoversFromATornAppend(t *testing.T) {
+	for name, test := range map[string]struct {
+		links int // in the journal before the torn line
+		next  string
+	}{
+		"after other entries": {links: 2, next: "3"},
+		"first append":        {links: 0, next: "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reconciler, root, media := newMaintenanceReconciler(t)
+			ctx := context.Background()
+			plan := topology.Plan{}
+			add := func(name string) {
+				t.Helper()
+				plan.Entries = append(plan.Entries, topology.Entry{StableKey: "key:" + name, LogicalPath: "Show/Season 01/" + name, TargetPath: media})
+				if _, err := reconciler.Reconcile(ctx, plan, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range test.links {
+				add(string(rune('a'+i)) + ".mkv")
+			}
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.OpenFile(ChangeJournalPath(root), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.WriteString(`{"version":1,"sequence":`); err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			last := strconv.Itoa(test.links)
+			paths, marker, err := reconciler.PollChanges(ctx, last)
+			if err != nil || marker != test.next || !slices.Equal(paths, []string{ChangeJournalPath(root)}) {
+				t.Fatalf("poll after a torn append = %v, %q, %v", paths, marker, err)
+			}
+			add("later.mkv")
+			restarted, err := NewReconciler(Config{Root: root, AllowedSourceRoots: []string{filepath.Dir(media)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := filepath.Join(root, "Show", "Season 01", "later.mkv")
+			if paths, _, err := restarted.PollChanges(ctx, marker); err != nil || !slices.Equal(paths, []string{want}) {
+				t.Fatalf("poll after the next change = %v, %v, want %s", paths, err, want)
+			}
+			if paths, _, err := restarted.PollChanges(ctx, last); err != nil || !slices.Equal(paths, []string{ChangeJournalPath(root), want}) {
+				t.Fatalf("poll from before the torn append = %v, %v", paths, err)
+			}
+		})
 	}
 }

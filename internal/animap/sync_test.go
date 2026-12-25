@@ -209,3 +209,75 @@ func TestParseChecksum(t *testing.T) {
 		}
 	}
 }
+
+// When a new release cannot be saved, the saved state keeps describing the
+// older copy, so that a restart can use it and the next check saves again.
+func TestSyncKeepsTheOlderCopyWhenANewReleaseCannotBeSaved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only directory")
+	}
+	data := fixtureBytes(t)
+	releases := newReleaseServer(t, "v1", data)
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	newSyncer := func(baseURL string) *Syncer {
+		s := testSyncer(baseURL, dir)
+		s.dataPath = filepath.Join(dataDir, "animap.json")
+		return s
+	}
+	s := newSyncer(releases.server.URL)
+	ctx := context.Background()
+	if err := s.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	releases.publish("v2", append(data, '\n'))
+	if err := os.Chmod(dataDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) })
+	for range 2 {
+		if err := s.Check(ctx); err == nil || s.Status().LastError == "" || s.Status().Tag != "v2" {
+			t.Fatalf("err = %v, status = %+v", err, s.Status())
+		}
+	}
+	restarted := newSyncer("http://127.0.0.1:1")
+	if err := restarted.load(); err != nil || restarted.Status().Tag != "v1" || restarted.Index() == nil {
+		t.Fatalf("restart: err = %v, status = %+v", err, restarted.Status())
+	}
+
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restarted = newSyncer("http://127.0.0.1:1")
+	if err := restarted.load(); err != nil || restarted.Status().Tag != "v2" {
+		t.Fatalf("restart after saving: err = %v, status = %+v", err, restarted.Status())
+	}
+}
+
+func TestSyncBeforeTheVFSRootExists(t *testing.T) {
+	releases := newReleaseServer(t, "v1", fixtureBytes(t))
+	dir := filepath.Join(t.TempDir(), "vfs")
+	s := testSyncer(releases.server.URL, dir)
+	for range 2 {
+		if err := s.Check(context.Background()); err != nil || s.Status().LastError != "" || s.Index() == nil {
+			t.Fatalf("err = %v, status = %+v", err, s.Status())
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	restarted := testSyncer("http://127.0.0.1:1", dir)
+	if err := restarted.load(); err != nil || restarted.Status().Tag != "v1" {
+		t.Fatalf("restart: err = %v, status = %+v", err, restarted.Status())
+	}
+}

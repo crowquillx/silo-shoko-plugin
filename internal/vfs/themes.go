@@ -74,11 +74,12 @@ type themeState struct {
 	Version int                    `json:"version"`
 	Pairs   []topology.ThemePair   `json:"pairs"`
 	Files   map[string]themeRecord `json:"files"`
-	// Seen is each pair's VFS folder signature when it was last synced, so
-	// SyncChangedThemes can skip folders nothing was written into since.
+	// Seen is each pair's VFS folder signature from just before it was last
+	// synced in full, so SyncChangedThemes can skip folders nothing was written
+	// into since.
 	Seen map[string]string `json:"seen,omitempty"`
 
-	// mu guards Files and Seen while pairs are synced at the same time.
+	// mu guards Files while pairs are synced at the same time.
 	mu sync.Mutex
 }
 
@@ -136,9 +137,11 @@ func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.T
 		shows[show] = append(shows[show], i)
 	}
 	type outcome struct {
-		result  ThemeResult
-		changed []string
-		err     error
+		result    ThemeResult
+		changed   []string
+		signature string
+		synced    bool
+		err       error
 	}
 	outcomes := make([]outcome, len(state.Pairs))
 	names := slices.Sorted(maps.Keys(shows))
@@ -147,8 +150,10 @@ func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.T
 			if outcomes[i].err = ctx.Err(); outcomes[i].err != nil {
 				return
 			}
-			outcomes[i].changed = r.syncThemePair(state.Pairs[i], state, &outcomes[i].result, resolver)
-			r.markSeen(state, state.Pairs[i])
+			if vfsDir, err := r.logicalPath(state.Pairs[i].VFSDir); err == nil {
+				outcomes[i].signature = vfsFolderSignature(vfsDir)
+			}
+			outcomes[i].changed, outcomes[i].synced = r.syncThemePair(state.Pairs[i], state, &outcomes[i].result, resolver)
 		}
 	})
 	for _, done := range outcomes {
@@ -160,7 +165,23 @@ func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.T
 		err = cmp.Or(err, done.err)
 	}
 	if err != nil {
-		return result, err
+		// The next sync takes these files over as they are, so they are reported
+		// now.
+		return result, errors.Join(err, r.appendJournal(changed))
+	}
+	unsynced := make(map[string]bool)
+	for i, pair := range state.Pairs {
+		if !outcomes[i].synced {
+			unsynced[pair.VFSDir] = true
+		}
+	}
+	if state.Seen == nil {
+		state.Seen = make(map[string]string)
+	}
+	for i, pair := range state.Pairs {
+		if !unsynced[pair.VFSDir] {
+			state.Seen[pair.VFSDir] = outcomes[i].signature
+		}
 	}
 	for dir := range state.Seen {
 		if _, kept := current[dir]; !kept {
@@ -197,24 +218,7 @@ func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.T
 			changed = append(changed, vfsPath)
 		}
 	}
-	if err := r.writeThemeState(state); err != nil {
-		return result, err
-	}
-	return result, r.appendJournal(changed)
-}
-
-func (r *Reconciler) markSeen(state *themeState, pair topology.ThemePair) {
-	vfsDir, err := r.logicalPath(pair.VFSDir)
-	if err != nil {
-		return
-	}
-	signature := vfsFolderSignature(vfsDir)
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.Seen == nil {
-		state.Seen = make(map[string]string)
-	}
-	state.Seen[pair.VFSDir] = signature
+	return result, errors.Join(r.appendJournal(changed), r.writeThemeState(state))
 }
 
 // SyncChangedThemes syncs only the pairs whose VFS folder changed since they
@@ -254,44 +258,65 @@ func (r *Reconciler) SyncChangedThemes(ctx context.Context) (ThemeResult, error)
 	return result, err
 }
 
-func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, result *ThemeResult, resolver *targetValidator) []string {
+// syncThemePair syncs one pair. It returns the VFS paths it changed, and whether
+// it got through everything; if not, such as while the media folder is offline,
+// the pair has to be synced again even when its VFS folder does not change.
+func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, result *ThemeResult, resolver *targetValidator) (changed []string, synced bool) {
 	fail := func(key, target string, err error) {
 		result.Failures = append(result.Failures, Failure{LogicalPath: key, TargetPath: target, Reason: err.Error()})
 	}
 	vfsDir, err := r.logicalPath(pair.VFSDir)
 	if err != nil || checkDirectory(vfsDir) != nil {
-		return nil // the VFS folder does not exist yet
+		return nil, true // the VFS folder does not exist yet
 	}
 	sourceDir, err := r.themeSourceDir(pair.SourceDir, resolver)
 	if err != nil {
 		fail(pair.VFSDir, pair.SourceDir, err)
-		return nil
+		return nil, true
 	}
 	if info, err := os.Stat(sourceDir); err != nil || !info.IsDir() {
-		return nil // offline or moved: leave everything as it is
+		return nil, false // offline or moved: leave everything as it is
 	}
-	sources, duplicates := sourceThemes(sourceDir)
+	sources, duplicates, err := sourceThemes(sourceDir)
+	if err != nil {
+		// Themes that cannot be listed are not themes that were deleted.
+		fail(pair.VFSDir, sourceDir, err)
+		return nil, false
+	}
 	for _, duplicate := range duplicates {
 		fail(path.Join(pair.VFSDir, duplicate.name), duplicate.path, errors.New("another theme with the same name is already shared"))
 	}
-	inVFS := vfsThemes(vfsDir)
+	inVFS, err := vfsThemes(vfsDir)
+	if err != nil {
+		fail(pair.VFSDir, vfsDir, err)
+		return nil, false
+	}
 
-	var changed []string
+	synced = true
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		sourcePath := sources[name]
 		key := path.Join(pair.VFSDir, name)
-		vfsPath := filepath.Join(vfsDir, filepath.FromSlash(name))
+		inPlace, present := inVFS[name]
+		delete(inVFS, name)
+		vfsPath, vfsInfo := inPlace.path, inPlace.info
+		if !present {
+			vfsPath = filepath.Join(vfsDir, filepath.FromSlash(name))
+		}
 		sourceInfo, err := os.Lstat(sourcePath)
-		if err != nil || !sourceInfo.Mode().IsRegular() {
+		if err != nil {
+			fail(key, sourcePath, err)
+			synced = false
+			continue
+		}
+		if !sourceInfo.Mode().IsRegular() {
 			continue
 		}
 		record, recorded := state.file(key)
-		vfsInfo, present := inVFS[name]
-		delete(inVFS, name)
 		switch {
 		case !present:
-			if err := r.placeTheme(sourcePath, vfsDir, name, false); err != nil {
+			if err := r.placeTheme(sourcePath, vfsPath, false); err != nil {
 				fail(key, sourcePath, err)
+				synced = false
 				continue
 			}
 			origin := "source"
@@ -305,8 +330,9 @@ func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, r
 			// In sync.
 		case recorded && sameStat(vfsInfo, record.VFSSize, record.VFSModified):
 			// Replaced in the media folder: replace the VFS copy.
-			if err := r.placeTheme(sourcePath, vfsDir, name, true); err != nil {
+			if err := r.placeTheme(sourcePath, vfsPath, true); err != nil {
 				fail(key, sourcePath, err)
+				synced = false
 				continue
 			}
 			r.recordTheme(state, key, pair.VFSDir, sourcePath, record.Origin, vfsPath)
@@ -326,9 +352,8 @@ func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, r
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(inVFS)) {
-		vfsInfo := inVFS[name]
+		vfsPath, vfsInfo := inVFS[name].path, inVFS[name].info
 		key := path.Join(pair.VFSDir, name)
-		vfsPath := filepath.Join(vfsDir, filepath.FromSlash(name))
 		if record, recorded := state.file(key); recorded {
 			// Removed from the media folder, which is reachable: remove the copy,
 			// unless the VFS file changed since, which makes it new.
@@ -348,6 +373,7 @@ func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, r
 		destination, err := writeBackPath(sourceDir, name)
 		if err != nil {
 			fail(key, sourceDir, err)
+			synced = false
 			continue
 		}
 		if _, err := os.Lstat(destination); err == nil {
@@ -357,13 +383,14 @@ func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, r
 			}
 		} else if err := copyOrLink(vfsPath, destination, false); err != nil {
 			fail(key, destination, err)
+			synced = false
 			continue
 		} else {
 			result.WrittenBack++
 		}
 		r.recordTheme(state, key, pair.VFSDir, destination, "vfs", vfsPath)
 	}
-	return changed
+	return changed, synced
 }
 
 // themeSourceDir confines a theme folder to the allowed source roots, also
@@ -397,7 +424,7 @@ type duplicateTheme struct{ name, path string }
 
 // sourceThemes lists a media folder's themes by the name they get in the VFS
 // folder: theme.<ext> stays at the top and everything else goes in theme-music.
-func sourceThemes(dir string) (map[string]string, []duplicateTheme) {
+func sourceThemes(dir string) (map[string]string, []duplicateTheme, error) {
 	themes := make(map[string]string)
 	var duplicates []duplicateTheme
 	add := func(name, filePath string) {
@@ -409,7 +436,7 @@ func sourceThemes(dir string) (map[string]string, []duplicateTheme) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return themes, nil
+		return nil, nil, err
 	}
 	folders := make(map[string]string)
 	for _, entry := range entries {
@@ -439,7 +466,7 @@ func sourceThemes(dir string) (map[string]string, []duplicateTheme) {
 		}
 		inside, err := os.ReadDir(filepath.Join(dir, actual))
 		if err != nil {
-			continue
+			return nil, nil, err
 		}
 		for _, entry := range inside {
 			name := entry.Name()
@@ -449,15 +476,21 @@ func sourceThemes(dir string) (map[string]string, []duplicateTheme) {
 			add(vfsThemeFolder+"/"+name, filepath.Join(dir, actual, name))
 		}
 	}
-	return themes, duplicates
+	return themes, duplicates, nil
 }
 
-// vfsThemes lists the theme files in a VFS folder where Silo reads them.
-func vfsThemes(dir string) map[string]fs.FileInfo {
-	themes := make(map[string]fs.FileInfo)
+type vfsTheme struct {
+	path string
+	info fs.FileInfo
+}
+
+// vfsThemes lists the theme files in a VFS folder where Silo reads them, by the
+// name sourceThemes gives them. The file itself can be spelled in another case.
+func vfsThemes(dir string) (map[string]vfsTheme, error) {
+	themes := make(map[string]vfsTheme)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return themes
+		return nil, err
 	}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -467,14 +500,14 @@ func vfsThemes(dir string) map[string]fs.FileInfo {
 		if entry.IsDir() && strings.EqualFold(name, vfsThemeFolder) {
 			inside, err := os.ReadDir(filepath.Join(dir, name))
 			if err != nil {
-				continue
+				return nil, err
 			}
 			for _, file := range inside {
 				if strings.HasPrefix(file.Name(), ".") || !file.Type().IsRegular() || !isThemeAudio(file.Name()) {
 					continue
 				}
 				if info, err := file.Info(); err == nil {
-					themes[vfsThemeFolder+"/"+file.Name()] = info
+					themes[vfsThemeFolder+"/"+file.Name()] = vfsTheme{filepath.Join(dir, name, file.Name()), info}
 				}
 			}
 			continue
@@ -482,11 +515,11 @@ func vfsThemes(dir string) map[string]fs.FileInfo {
 		stem := strings.TrimSuffix(name, filepath.Ext(name))
 		if entry.Type().IsRegular() && isThemeAudio(name) && strings.EqualFold(stem, "theme") {
 			if info, err := entry.Info(); err == nil {
-				themes["theme"+strings.ToLower(filepath.Ext(name))] = info
+				themes["theme"+strings.ToLower(filepath.Ext(name))] = vfsTheme{filepath.Join(dir, name), info}
 			}
 		}
 	}
-	return themes
+	return themes, nil
 }
 
 func isThemeAudio(name string) bool {
@@ -501,7 +534,10 @@ func writeBackPath(sourceDir, name string) (string, error) {
 		return filepath.Join(sourceDir, name), nil
 	}
 	file := path.Base(name)
-	entries, _ := os.ReadDir(sourceDir)
+	entries, err := os.ReadDir(sourceDir)
+	if err != nil {
+		return "", err
+	}
 	existing := make(map[string]string)
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -523,9 +559,8 @@ func writeBackPath(sourceDir, name string) (string, error) {
 	return filepath.Join(folder, file), nil
 }
 
-// placeTheme puts a media-folder theme into the VFS folder.
-func (r *Reconciler) placeTheme(sourcePath, vfsDir, name string, replace bool) error {
-	destination := filepath.Join(vfsDir, filepath.FromSlash(name))
+// placeTheme puts a media-folder theme into the VFS at destination.
+func (r *Reconciler) placeTheme(sourcePath, destination string, replace bool) error {
 	if err := ensureParents(r.config.Root, filepath.Dir(destination)); err != nil {
 		return err
 	}

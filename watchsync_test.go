@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	"github.com/crowquillx/silo-shoko-plugin/internal/config"
@@ -43,10 +44,12 @@ type fakeBackends struct {
 	// shokoWatched holds the episodes the Shoko user has watched, by ID.
 	shokoWatched map[string]bool
 	episodeReads int
+	// markedAt holds when each episode was last marked.
+	markedAt map[string]time.Time
 }
 
 func newFakeBackends(t *testing.T) (*fakeBackends, *httptest.Server) {
-	backends := &fakeBackends{t: t, items: map[string]string{}, watched: map[string]string{}, shokoWatched: map[string]bool{}}
+	backends := &fakeBackends{t: t, items: map[string]string{}, watched: map[string]string{}, shokoWatched: map[string]bool{}, markedAt: map[string]time.Time{}}
 	server := httptest.NewServer(http.HandlerFunc(backends.serve))
 	t.Cleanup(server.Close)
 	return backends, server
@@ -109,6 +112,10 @@ func (b *fakeBackends) serve(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v3/Episode/") {
 			b.episodeReads++
 			id := strings.TrimPrefix(r.URL.Path, "/api/v3/Episode/")
+			if at, ok := b.markedAt[id]; ok {
+				fmt.Fprintf(w, `{"watched":%q,"watchCount":1}`, at.UTC().Format(time.RFC3339Nano))
+				return
+			}
 			if b.shokoWatched[id] {
 				fmt.Fprint(w, `{"watched":"2024-05-01T10:00:00Z","watchCount":1}`)
 				return
@@ -121,7 +128,9 @@ func (b *fakeBackends) serve(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(b.shokoUp)
 				return
 			}
-			b.marked = append(b.marked, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v3/Episode/"), "/Watched/true"))
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v3/Episode/"), "/Watched/true")
+			b.marked = append(b.marked, id)
+			b.markedAt[id] = time.Now()
 			return
 		}
 		b.t.Errorf("unexpected Shoko request %s %s", r.Method, r.URL.Path)
@@ -492,6 +501,100 @@ func TestApplyEventsRetriesWhenShokoIsDown(t *testing.T) {
 		t.Fatalf("status = %v, fault = %v", result.GetStatus(), result.GetFault())
 	}
 }
+
+// Silo sends a stop again when it could not be applied. What the first try
+// marked is not marked again, as Shoko would count it as another watch, while a
+// new play of the same item is.
+func TestApplyEventsMarksAResentPlayOnce(t *testing.T) {
+	const applied, retry = pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_APPLIED, pluginv1.WatchSyncApplyStatus_WATCH_SYNC_APPLY_STATUS_RETRY
+	for name, test := range map[string]struct {
+		refuse bool // the second mark is refused instead of losing its reply
+	}{
+		"refused":    {refuse: true},
+		"reply lost": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backends, server := newFakeBackends(t)
+			backends.items["item-1"] = itemJSON("item-1", true, episodeFile(11), episodeFile(12))
+			srv := configuredWatchSync(t, server.URL)
+			posts := 0
+			srv.httpClient = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPost {
+					posts++
+				}
+				if r.Method != http.MethodPost || posts != 2 {
+					return http.DefaultTransport.RoundTrip(r)
+				}
+				if test.refuse {
+					return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+				}
+				response, err := http.DefaultTransport.RoundTrip(r)
+				if err == nil {
+					response.Body.Close()
+				}
+				return nil, context.DeadlineExceeded
+			})}
+
+			event := stopEvent("item-1", true, 1400, 1420)
+			for i, want := range []pluginv1.WatchSyncApplyStatus{retry, applied, applied} {
+				if result := applyOne(t, srv, server.URL, event); result.GetStatus() != want {
+					t.Fatalf("try %d: status = %v, fault = %v, want %v", i+1, result.GetStatus(), result.GetFault(), want)
+				}
+			}
+			if got := backends.markedEpisodes(); !reflect.DeepEqual(got, []string{"11", "12"}) {
+				t.Fatalf("marked = %v, want [11 12]", got)
+			}
+			event.EventId = "scrobble:stop:rewatch"
+			applyOne(t, srv, server.URL, event)
+			if got := backends.markedEpisodes(); !reflect.DeepEqual(got, []string{"11", "12", "11", "12"}) {
+				t.Fatalf("marked after a rewatch = %v, want both episodes again", got)
+			}
+		})
+	}
+}
+
+// A key rejected partway through a batch makes Silo send the whole batch again
+// after a reconnect with a new key. What the first try marked stays marked once.
+func TestApplyEventsMarksAPlayOnceAcrossAReconnect(t *testing.T) {
+	backends, server := newFakeBackends(t)
+	backends.items["item-1"] = itemJSON("item-1", true, episodeFile(11))
+	backends.items["item-2"] = itemJSON("item-2", true, episodeFile(12))
+	srv := configuredWatchSync(t, server.URL)
+	posts := 0
+	srv.httpClient = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			if posts++; posts == 2 {
+				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v3/") {
+			// The fake Shoko only knows the first key.
+			r = r.Clone(r.Context())
+			r.Header.Set("apikey", testShokoUserKey)
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	request := &pluginv1.WatchSyncApplyEventsRequest{
+		Context: watchContext(server.URL),
+		Events:  []*pluginv1.WatchSyncEvent{stopEvent("item-1", true, 1400, 1420), stopEvent("item-2", true, 1400, 1420)},
+	}
+	response, err := srv.ApplyEvents(context.Background(), request)
+	if err != nil || response.GetFault().GetCode() != pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_INVALID_CREDENTIAL {
+		t.Fatalf("first try = %v, %v, want a rejected key", response, err)
+	}
+	request.Context.Credentials.AccessToken = "new-key"
+	response, err = srv.ApplyEvents(context.Background(), request)
+	if err != nil || response.GetFault() != nil || len(response.GetResults()) != 2 {
+		t.Fatalf("second try = %v, %v", response, err)
+	}
+	if got := backends.markedEpisodes(); !reflect.DeepEqual(got, []string{"11", "12"}) {
+		t.Fatalf("marked = %v, want [11 12]", got)
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // flakyShoko answers Silo's requests normally and each Shoko request as answer
 // says: 0 passes it on, -1 times out, and any other value is an HTTP status.

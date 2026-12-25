@@ -233,12 +233,7 @@ func (c *Client) do(ctx context.Context, httpClient *http.Client, method, target
 		return errors.New("shoko: response exceeds 32 MiB limit")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		detail := strings.TrimSpace(string(body))
-		detail = strings.ReplaceAll(detail, c.apiKey, "[redacted]")
-		if len(detail) > 512 {
-			detail = detail[:512]
-		}
-		return &HTTPError{Endpoint: endpoint, StatusCode: response.StatusCode, Detail: detail}
+		return c.httpError(endpoint, response.StatusCode, body)
 	}
 	if dst == nil || len(bytes.TrimSpace(body)) == 0 || response.StatusCode == http.StatusNoContent {
 		return nil
@@ -247,6 +242,15 @@ func (c *Client) do(ctx context.Context, httpClient *http.Client, method, target
 		return fmt.Errorf("shoko: decode %s response: %w", endpoint, err)
 	}
 	return nil
+}
+
+func (c *Client) httpError(endpoint string, status int, body []byte) *HTTPError {
+	detail := strings.TrimSpace(string(body))
+	detail = strings.ReplaceAll(detail, c.apiKey, "[redacted]")
+	if len(detail) > 512 {
+		detail = detail[:512]
+	}
+	return &HTTPError{Endpoint: endpoint, StatusCode: status, Detail: detail}
 }
 
 // showPostersPath is the show poster list of the Season Posters Shoko plugin
@@ -362,14 +366,16 @@ func (c *Client) ManagedFolders(ctx context.Context) ([]ManagedFolder, error) {
 // withFolderRoute calls fn with the server's folder route. The route that worked
 // last is tried first and the other is tried on a 404, so no version check is
 // needed and upgrading Shoko from stable to daily needs no reconfiguration.
+// When both answer 404, the error is the one about the folder, if any, rather
+// than the one about a route the server does not serve.
 func (c *Client) withFolderRoute(fn func(route string) error) error {
 	routes := []string{managedFolderRoute, importFolderRoute}
 	if c.currentFolderRoute() == importFolderRoute {
 		routes = []string{importFolderRoute, managedFolderRoute}
 	}
-	var err error
+	var notFound error
 	for _, route := range routes {
-		err = fn(route)
+		err := fn(route)
 		if err == nil {
 			c.setFolderRoute(route)
 			return nil
@@ -378,8 +384,11 @@ func (c *Client) withFolderRoute(fn func(route string) error) error {
 		if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusNotFound {
 			return err
 		}
+		if notFound == nil || IsRouteMissing(notFound) {
+			notFound = err
+		}
 	}
-	return err
+	return notFound
 }
 
 func (c *Client) currentFolderRoute() string {
@@ -702,7 +711,8 @@ func (c *Client) Snapshot(ctx context.Context, folderIDs []int) (Snapshot, error
 // FetchGraph resolves the series/episode graph referenced by files. Requests
 // for independent series are bounded and parallel, which keeps a complete
 // production crawl inside scan_source.v1's longer host deadline without
-// creating unbounded load on Shoko.
+// creating unbounded load on Shoko. Entries that are gone, as IsGone tells, are
+// left out, as in a crawl.
 func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, map[int][]int, map[int]Series, map[int]Episode, error) {
 	seriesIDs := make(map[int]struct{})
 	episodeIDs := make(map[int]struct{})
@@ -719,10 +729,18 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 		}
 	}
 
+	lookUp := func(ids []int, fetch func(int) error) error {
+		return c.parallel(ctx, ids, func(id int) error {
+			if err := fetch(id); !IsGone(err) {
+				return err
+			}
+			return nil
+		})
+	}
 	seriesResult := make(map[int]Series, len(seriesIDs))
 	episodeResult := make(map[int]Episode)
 	var resultMu sync.Mutex
-	if err := c.parallel(ctx, slices.Sorted(maps.Keys(seriesIDs)), func(id int) error {
+	if err := lookUp(slices.Sorted(maps.Keys(seriesIDs)), func(id int) error {
 		series, err := c.Series(ctx, id)
 		if err != nil {
 			return err
@@ -751,7 +769,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 		}
 	}
 	sort.Ints(missingEpisodes)
-	if err := c.parallel(ctx, missingEpisodes, func(id int) error {
+	if err := lookUp(missingEpisodes, func(id int) error {
 		episode, err := c.Episode(ctx, id)
 		if err != nil {
 			return err
@@ -772,7 +790,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 			}
 		}
 	}
-	if err := c.parallel(ctx, slices.Sorted(maps.Keys(parentIDs)), func(id int) error {
+	if err := lookUp(slices.Sorted(maps.Keys(parentIDs)), func(id int) error {
 		series, err := c.Series(ctx, id)
 		if err != nil {
 			return err
@@ -793,7 +811,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 	}
 	groupResult := make(map[int]Group, len(groupIDs))
 	groupSeriesResult := make(map[int][]int, len(groupIDs))
-	if err := c.parallel(ctx, slices.Sorted(maps.Keys(groupIDs)), func(id int) error {
+	if err := lookUp(slices.Sorted(maps.Keys(groupIDs)), func(id int) error {
 		group, err := c.Group(ctx, id)
 		if err != nil {
 			return err
@@ -926,12 +944,12 @@ func (c *Client) Image(ctx context.Context, imageID string) ([]byte, string, err
 		return nil, "", fmt.Errorf("shoko: request failed: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, "", &HTTPError{Endpoint: endpoint, StatusCode: response.StatusCode}
-	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxImageBytes+1))
 	if err != nil {
 		return nil, "", fmt.Errorf("shoko: read image: %w", err)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, "", c.httpError(endpoint, response.StatusCode, body)
 	}
 	if len(body) > maxImageBytes {
 		return nil, "", errors.New("shoko: image exceeds 32 MiB limit")
