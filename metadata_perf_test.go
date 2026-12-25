@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -472,6 +473,10 @@ func TestPerfLibrary(t *testing.T) {
 			walls = append(walls, time.Since(started))
 			cpus = append(cpus, perfCPU()-cpu)
 		}
+		runtime.GC()
+		var memory runtime.MemStats
+		runtime.ReadMemStats(&memory)
+		fmt.Printf("library live heap after=%dMB ", memory.HeapAlloc>>20)
 		fmt.Printf("library cpu %s ", perfSpread(cpus))
 		fmt.Printf("library groups=%d series=%d rtt=%dms: requests=%d duplicates=%d conns=%d MB=%.1f %s\n",
 			len(groups), next-1, rtt, fake.requests.Load(), fake.duplicates(), fake.conns.Load(), float64(fake.bytes.Load())/1e6, perfSpread(walls))

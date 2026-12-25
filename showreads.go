@@ -29,13 +29,18 @@ type showReads struct {
 // maxRunAge bounds how long after its Search a run can be joined.
 const maxRunAge = 10 * time.Second
 
+// maxRuns bounds how many shows' data is held at once. Silo refreshes at most
+// 12 shows at a time.
+const maxRuns = 32
+
 // showRun is what one refresh of one group has read so far. Its values are
 // shared, so callers must not change them.
 type showRun struct {
 	client  *shoko.Client
 	groupID int
 	// calls are the calls that joined the run, guarded by showReads.mu.
-	calls map[string]bool
+	calls   map[string]bool
+	started time.Time
 	// limit bounds how many requests the run has at Shoko at once.
 	limit chan struct{}
 
@@ -65,15 +70,26 @@ func (s *showReads) join(client *shoko.Client, groupID int, call, after string) 
 		return newShowRun(client, groupID)
 	}
 	run := newShowRun(client, groupID)
-	run.calls = map[string]bool{call: true}
+	run.calls, run.started = map[string]bool{call: true}, time.Now()
+	if len(s.runs) >= maxRuns {
+		oldest := run
+		for _, other := range s.runs {
+			if other.started.Before(oldest.started) {
+				oldest = other
+			}
+		}
+		delete(s.runs, oldest.groupID)
+	}
 	if s.runs == nil {
 		s.runs = make(map[int]*showRun)
 	}
 	s.runs[groupID] = run
+	// The timer must not keep an ended run's data in memory.
+	started := run.started
 	time.AfterFunc(maxRunAge, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.runs[groupID] == run {
+		if current := s.runs[groupID]; current != nil && current.started.Equal(started) {
 			delete(s.runs, groupID)
 		}
 	})
