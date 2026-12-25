@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -102,6 +103,9 @@ var ErrUnusableMarker = errors.New("vfs: unusable change marker")
 type journalState struct {
 	entries []ChangeJournalEntry
 	last    uint64
+	// torn means the file ends in an unfinished line, so it has to be replaced
+	// rather than appended to.
+	torn bool
 }
 
 // PollChanges returns changed absolute VFS paths after marker. An empty marker
@@ -247,6 +251,9 @@ func (r *Reconciler) appendJournal(paths []string) error {
 			return r.rewriteJournal(kept)
 		}
 	}
+	if state.torn {
+		return r.rewriteJournal(entries)
+	}
 
 	if info, err := os.Lstat(r.journalPath); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
@@ -383,9 +390,14 @@ func (r *Reconciler) loadJournal() (journalState, error) {
 		return journalState{}, fmt.Errorf("vfs: read change journal: %w", err)
 	}
 	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return journalState{}, fmt.Errorf("vfs: read change journal: %w", err)
+	}
+	complete := data[:bytes.LastIndexByte(data, '\n')+1]
 
-	state := journalState{entries: make([]ChangeJournalEntry, 0)}
-	scanner := bufio.NewScanner(file)
+	state := journalState{entries: make([]ChangeJournalEntry, 0), torn: len(complete) < len(data)}
+	scanner := bufio.NewScanner(bytes.NewReader(complete))
 	scanner.Buffer(make([]byte, 4096), maxJournalLineBytes)
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
@@ -407,6 +419,18 @@ func (r *Reconciler) loadJournal() (journalState, error) {
 	}
 	if err := scanner.Err(); err != nil {
 		return journalState{}, fmt.Errorf("vfs: read change journal: %w", err)
+	}
+	if state.torn {
+		// An append was cut off by a full disk or a crash, and which changes it
+		// lost is unknown. An entry for the journal file itself, which sits
+		// directly in the root, makes the host scan the whole library.
+		state.last++
+		state.entries = append(state.entries, ChangeJournalEntry{
+			Version:      changeJournalVersion,
+			Sequence:     state.last,
+			Path:         r.journalPath,
+			ReconciledAt: time.Now().UTC(),
+		})
 	}
 	return state, nil
 }
