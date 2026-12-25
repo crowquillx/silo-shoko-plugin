@@ -39,6 +39,7 @@ type Engine struct {
 	folderIDs        []int
 	fingerprint      string
 	concurrency      int
+	useLists         bool
 
 	// viewMu guards view, the snapshot file as last read with its plan, and is
 	// held while the file is read so concurrent callers share one read.
@@ -113,6 +114,7 @@ func New(cfg Config) (*Engine, error) {
 		folderIDs:        folderIDs,
 		fingerprint:      hex.EncodeToString(digest[:]),
 		concurrency:      concurrency,
+		useLists:         os.Getenv("NO_LISTS") == "",
 	}, nil
 }
 
@@ -210,6 +212,9 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 				fetch = e.fetchFilePage
 			case phaseSeries:
 				fetch = e.fetchSeries
+				if !state.ListsRead {
+					fetch = e.fetchListed
+				}
 			case phaseGroups:
 				fetch = e.fetchGroups
 			case phaseEpisodes:
@@ -490,7 +495,7 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 		state.Phase = phaseEpisodes
 		return nil
 	}
-	results := e.fetchGroupBatch(ctx, pending)
+	results := e.fetchGroupBatch(ctx, pending, state.Groups)
 	var firstErr error
 	for _, item := range results {
 		if item.err != nil {
@@ -523,11 +528,14 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 	return nil
 }
 
-func (e *Engine) fetchGroupBatch(ctx context.Context, ids []int) []groupFetch {
+func (e *Engine) fetchGroupBatch(ctx context.Context, ids []int, listed map[int]shoko.Group) []groupFetch {
 	resultList := lookUp(ctx, e.concurrency, ids, func(id int) (groupFetch, error) {
-		group, err := e.client.Group(ctx, id)
-		if err != nil {
-			return groupFetch{id: id, err: err}, err
+		group, ok := listed[id]
+		if !ok {
+			var err error
+			if group, err = e.client.Group(ctx, id); err != nil {
+				return groupFetch{id: id, err: err}, err
+			}
 		}
 		series, err := e.client.GroupSeries(ctx, id)
 		return groupFetch{id: id, group: group, series: series, err: err}, err
@@ -542,7 +550,7 @@ func (e *Engine) fetchSeriesBatch(ctx context.Context, ids []int) []seriesFetch 
 		if err != nil {
 			return seriesFetch{id: id, err: err}, err
 		}
-		episodes, err := e.client.Episodes(ctx, id)
+		episodes, err := e.client.LinkableEpisodes(ctx, id)
 		return seriesFetch{id: id, series: series, episodes: episodes, err: err}, err
 	})
 	sort.Slice(resultList, func(i, j int) bool { return resultList[i].id < resultList[j].id })

@@ -53,7 +53,13 @@ type crawlState struct {
 	EpisodeIDs  []int                 `json:"episode_ids"`
 	EpisodeDone map[int]bool          `json:"episode_done"`
 	Episodes    map[int]shoko.Episode `json:"episodes"`
-	UpdatedAt   time.Time             `json:"updated_at"`
+	// What fetchListed has read. A version without it reads one by one.
+	EpisodePages     int       `json:"episode_pages,omitempty"`
+	EpisodePagesRead []int     `json:"episode_pages_read,omitempty"`
+	EpisodeListRead  bool      `json:"episode_list_read,omitempty"`
+	ListsRead        bool      `json:"lists_read,omitempty"`
+	ListMisses       int       `json:"list_misses,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // fileStamp identifies one written version of a state file.

@@ -522,6 +522,17 @@ func (c *Client) Episodes(ctx context.Context, seriesID int) ([]Episode, error) 
 	}
 }
 
+// LinkableEpisodes lists a series' episodes that have files, hidden ones
+// included: a file can link to an episode that a Shoko user hid.
+func (c *Client) LinkableEpisodes(ctx context.Context, seriesID int) ([]Episode, error) {
+	if seriesID < 1 {
+		return nil, errors.New("shoko: series ID must be positive")
+	}
+	return listPages[Episode](ctx, c, "/Series/"+strconv.Itoa(seriesID)+"/Episode", url.Values{
+		"includeHidden": {"true"}, "includeDataFrom": {"AniDB"},
+	})
+}
+
 // MetadataEpisodes lists a series' episodes with their TMDB data, which holds
 // the TMDB rating. The crawl does not need it and uses Episodes.
 func (c *Client) MetadataEpisodes(ctx context.Context, seriesID int) ([]Episode, error) {

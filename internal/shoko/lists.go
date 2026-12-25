@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"net/url"
 	"slices"
 	"strconv"
@@ -111,4 +113,44 @@ func readPages[T any](ctx context.Context, c *Client, maxPages int, read func(pa
 		return nil, err
 	}
 	return slices.Concat(results...), nil
+}
+
+// ListedEpisode is an episode with whether a Shoko user hid it.
+type ListedEpisode struct {
+	Episode
+	IsHidden bool `json:"isHidden"`
+}
+
+// EpisodeListPage returns one page of up to MaxPageSize episodes of the whole
+// server, hidden ones included, and the total number of them. It leaves out
+// episodes without files and those the API key's user may not see.
+func (c *Client) EpisodeListPage(ctx context.Context, page int) ([]ListedEpisode, int, error) {
+	query := url.Values{
+		"page":            {strconv.Itoa(page)},
+		"pageSize":        {strconv.Itoa(MaxPageSize)},
+		"includeHidden":   {"true"},
+		"includeDataFrom": {"AniDB"},
+	}
+	var raw json.RawMessage
+	if err := c.get(ctx, "/Episode", query, &raw); err != nil {
+		return nil, 0, err
+	}
+	items, total, err := decodePage[ListedEpisode](raw)
+	if err != nil {
+		return nil, 0, fmt.Errorf("shoko: decode episode list page %d: %w", page, err)
+	}
+	return items, total, nil
+}
+
+// listPages reads a list whose pages may hold up to MaxPageSize items.
+func listPages[T any](ctx context.Context, c *Client, endpoint string, query url.Values) ([]T, error) {
+	return readPages(ctx, c, math.MaxInt, func(page int) ([]T, int, error) {
+		query := maps.Clone(query)
+		query["pageSize"], query["page"] = []string{strconv.Itoa(MaxPageSize)}, []string{strconv.Itoa(page)}
+		var raw json.RawMessage
+		if err := c.get(ctx, endpoint, query, &raw); err != nil {
+			return nil, 0, err
+		}
+		return decodePage[T](raw)
+	})
 }
