@@ -193,8 +193,13 @@ func connectionDropped(err error) bool {
 	var stream http2.StreamError
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
-		errors.As(err, &stream)
+		errors.As(err, &stream) || err != nil && strings.Contains(err.Error(), goAwayMessage)
 }
+
+// goAwayMessage is in the error of a read whose HTTP/2 connection the server
+// closed before the reply ended. net/http keeps that error's type to itself:
+// unlike a stream error, it does not match the one in golang.org/x/net/http2.
+const goAwayMessage = "http2: server sent GOAWAY and closed the connection"
 
 // do sends an authenticated request with no body to target and decodes the
 // JSON response into dst, if dst is not nil. endpoint names the request in

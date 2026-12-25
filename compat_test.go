@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
+	"github.com/crowquillx/silo-shoko-plugin/internal/animap"
 )
 
 const (
@@ -922,5 +923,55 @@ func TestPollStartsOverWhenTheMarkerIsNotInTheJournal(t *testing.T) {
 	settled := pollWithin(t, scanner, resynced.GetNextMarker(), time.Second)
 	if len(settled.GetSourcePaths()) != 0 || settled.GetNextMarker() != resynced.GetNextMarker() {
 		t.Fatalf("next poll = paths %v, marker %q", settled.GetSourcePaths(), settled.GetNextMarker())
+	}
+}
+
+// Live updates for the old settings stop before Configure waits for the old
+// crawl, and a second Configure waits for the first, so the settings of the
+// last call are the ones everything uses.
+func TestConfigureStopsLiveUpdatesFirstAndDoesNotOverlap(t *testing.T) {
+	stopped := make(chan struct{})
+	crawl := make(chan struct{})
+	runtime := &runtimeServer{animap: animap.NewSyncer(), stopLive: func() { close(stopped) }, crawlCancel: func() {}, crawlDone: crawl}
+	source, _ := mediaFixture(t)
+	configure := func(root string) chan struct{} {
+		value, err := structpb.NewStruct(map[string]any{
+			"base_url":           "http://127.0.0.1:9",
+			"api_key":            compatAPIKey,
+			"vfs_root":           root,
+			"managed_folder_map": fmt.Sprintf(`{"1":%q}`, source),
+			"animap":             false,
+			"live_updates":       true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if _, err := runtime.Configure(context.Background(), &pluginv1.ConfigureRequest{Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: value}}}); err != nil {
+				t.Error(err)
+			}
+		}()
+		return done
+	}
+	first := configure(filepath.Join(t.TempDir(), "first"))
+	select {
+	case <-stopped:
+	case <-time.After(crawlStopWait - time.Second):
+		t.Fatal("live updates went on while Configure waited for the crawl")
+	}
+	last := filepath.Join(t.TempDir(), "last")
+	second := configure(last)
+	select {
+	case <-second:
+		t.Fatal("the second Configure finished while the first was still waiting")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(crawl)
+	<-first
+	<-second
+	if got := runtime.reconciler.Root(); got != last {
+		t.Fatalf("root = %s, want the last one configured", got)
 	}
 }
