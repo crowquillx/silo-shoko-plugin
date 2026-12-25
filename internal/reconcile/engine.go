@@ -831,7 +831,7 @@ func containsID(values []int, value int) bool {
 
 // fetched counts what a crawl has read, to tell whether it gets on.
 func (s *crawlState) fetched() int {
-	return len(s.Files) + countDone(s.SeriesDone) + countDone(s.GroupDone) + countDone(s.EpisodeDone)
+	return s.FolderIndex + len(s.Files) + countDone(s.SeriesDone) + countDone(s.GroupDone) + countDone(s.EpisodeDone)
 }
 
 func countDone(values map[int]bool) int {
