@@ -247,7 +247,7 @@ func (e *Engine) loadSnapshot(locked *vfs.Reconciler) (*crawlState, fileStamp, e
 // held up by a large batch. If another commit lands meanwhile, the changes
 // are read again on top of it.
 func (e *Engine) Apply(ctx context.Context, changes Changes) (Outcome, error) {
-	return e.update(ctx, true, func(state *crawlState) error {
+	return e.update(ctx, false, func(state *crawlState) error {
 		return e.refresh(ctx, state, changes)
 	})
 }
@@ -270,9 +270,9 @@ func (e *Engine) Sweep(ctx context.Context) (Outcome, error) {
 }
 
 // update changes the snapshot with read, which reads Shoko without the VFS
-// lock held, and reconciles the VFS from it. With skipUnchanged it leaves the
-// VFS and the snapshot's contents as they are when read changed nothing.
-func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*crawlState) error) (Outcome, error) {
+// lock held, and reconciles the VFS from it. When read
+// changed nothing it leaves the VFS and the snapshot's contents as they are.
+func (e *Engine) update(ctx context.Context, sweeping bool, read func(*crawlState) error) (Outcome, error) {
 	if e == nil || e.client == nil || e.reconciler == nil {
 		return Outcome{}, errors.New("reconcile: engine is not configured")
 	}
@@ -291,15 +291,12 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 			return Outcome{}, err
 		}
 		stageDone("load")
-		var before shoko.Snapshot
-		if skipUnchanged {
-			before = e.snapshotOf(base, state)
-		}
+		before := e.snapshotOf(base, state)
 		if err := read(state); err != nil {
 			return Outcome{}, err
 		}
 		stageDone("fetch")
-		unchanged := skipUnchanged && sameSnapshot(before, shoko.Snapshot{Files: state.Files, Series: state.Series, Groups: state.Groups, GroupSeries: state.GroupSeries, Episodes: state.Episodes})
+		unchanged := sameSnapshot(before, shoko.Snapshot{Files: state.Files, Series: state.Series, Groups: state.Groups, GroupSeries: state.GroupSeries, Episodes: state.Episodes})
 		stageDone("compare")
 		var outcome Outcome
 		stale := false
@@ -309,9 +306,10 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 			}
 			path := vfs.SnapshotPath(locked.Root())
 			current, ok := stampFile(path)
-			if unchanged {
-				// What another commit wrote meanwhile stands: there is nothing
-				// here to add to it.
+			// What another commit wrote during a sweep stands: there is nothing
+			// here to add to it. But a change Shoko reported may be to undo
+			// what that commit read, so it is compared again on top of it.
+			if unchanged && (sweeping || current == base) {
 				if plan, settled := e.settledPlan(locked); settled && (current != base || e.confirm(path, state)) {
 					outcome = e.progress(state)
 					outcome.Complete = true

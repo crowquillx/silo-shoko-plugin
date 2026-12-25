@@ -313,3 +313,77 @@ func TestHuntLiveCosts(t *testing.T) {
 		fmt.Printf("after a restart, applying a change: %v\n", err)
 	}
 }
+
+// TestHuntDay applies the batches of a day: Shoko's nightly refresh from AniDB
+// changes the votes of 100 series, ten to a batch; five new episodes come out,
+// each with one batch for its file and two for its series' metadata; and 500
+// files are imported, ten a minute. It then blocks a link, so that one fails
+// in every batch, and applies metadata batches again.
+func TestHuntDay(t *testing.T) {
+	updates, server, size := huntSetup(t)
+	ctx := context.Background()
+	extra, votes := 0, 0
+	apply := func(batch live.Batch) {
+		if retry := updates.Apply(ctx, batch); !retry.Empty() {
+			t.Fatal("apply failed: ", updates.status.lastApplyError)
+		}
+	}
+	files := func(count int) {
+		var batch live.Batch
+		for range count {
+			extra++
+			batch.Merge(huntEvent(t, "release:saved", fmt.Sprintf(`{"FileID":%d}`, size.files+extra)))
+		}
+		server.control(t, fmt.Sprintf("extra=%d", extra))
+		apply(batch)
+	}
+	series := func(first, count int) {
+		votes++
+		server.control(t, fmt.Sprintf("votes=%d", votes))
+		var batch live.Batch
+		for i := range count {
+			batch.Merge(huntEvent(t, "metadata:series.updated", fmt.Sprintf(`{"Reason":"Updated","ShokoSeriesIDs":[%d]}`, (first+i)%size.series+1)))
+		}
+		apply(batch)
+	}
+	server.measure(t, "first metadata batch of a process", 1, func(int) { series(0, 1) })
+	server.measure(t, "nightly: 10 batches of 10 series", 1, func(int) {
+		for i := range 10 {
+			series(i*10, 10)
+		}
+	})
+	server.measure(t, "5 new episodes, 15 batches", 1, func(int) {
+		for i := range 5 {
+			files(1)
+			series(i, 1)
+			series(i, 1)
+		}
+	})
+	server.measure(t, "import of 500 files, 50 batches", 1, func(int) {
+		for range 50 {
+			files(10)
+		}
+	})
+	view, err := updates.engine.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The next file's link: the same as the last one of its series but for the
+	// numbers.
+	next := size.files + extra + 1
+	for _, entry := range view.Plan.Entries {
+		if entry.ShokoFileID == next-size.series {
+			path := strings.ReplaceAll(entry.LogicalPath, fmt.Sprintf("E%02d ", entry.EpisodeNumber), fmt.Sprintf("E%02d ", entry.EpisodeNumber+1))
+			path = strings.ReplaceAll(path, fmt.Sprintf("Episode=%d]", entry.ShokoEpisodeID), fmt.Sprintf("Episode=%d]", next))
+			path = strings.ReplaceAll(path, fmt.Sprintf("File=%d]", entry.ShokoFileID), fmt.Sprintf("File=%d]", next))
+			if err := os.WriteFile(filepath.Join(updates.reconciler.Root(), path), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	files(1)
+	if updates.status.lastApplyError != "" {
+		t.Fatal(updates.status.lastApplyError)
+	}
+	server.measure(t, "metadata batch while a link fails", 5, func(run int) { series(run, 1) })
+}

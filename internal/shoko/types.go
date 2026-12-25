@@ -61,6 +61,10 @@ type TMDBIDs struct {
 	Show    []int `json:"show,omitempty"`
 }
 
+// IsZero leaves the IDs out of JSON when there are none. Shoko sends empty lists
+// then, and a record with them is stored as one without.
+func (t TMDBIDs) IsZero() bool { return len(t.Episode) == 0 && len(t.Movie) == 0 && len(t.Show) == 0 }
+
 type ManagedFolder struct {
 	ID   int    `json:"id"`
 	Name string `json:"name"`
