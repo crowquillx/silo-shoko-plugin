@@ -553,6 +553,45 @@ func TestApplyEventsMarksAResentPlayOnce(t *testing.T) {
 	}
 }
 
+// A key rejected partway through a batch makes Silo send the whole batch again
+// after a reconnect with a new key. What the first try marked stays marked once.
+func TestApplyEventsMarksAPlayOnceAcrossAReconnect(t *testing.T) {
+	backends, server := newFakeBackends(t)
+	backends.items["item-1"] = itemJSON("item-1", true, episodeFile(11))
+	backends.items["item-2"] = itemJSON("item-2", true, episodeFile(12))
+	srv := configuredWatchSync(t, server.URL)
+	posts := 0
+	srv.httpClient = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			if posts++; posts == 2 {
+				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v3/") {
+			// The fake Shoko only knows the first key.
+			r = r.Clone(r.Context())
+			r.Header.Set("apikey", testShokoUserKey)
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	request := &pluginv1.WatchSyncApplyEventsRequest{
+		Context: watchContext(server.URL),
+		Events:  []*pluginv1.WatchSyncEvent{stopEvent("item-1", true, 1400, 1420), stopEvent("item-2", true, 1400, 1420)},
+	}
+	response, err := srv.ApplyEvents(context.Background(), request)
+	if err != nil || response.GetFault().GetCode() != pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_INVALID_CREDENTIAL {
+		t.Fatalf("first try = %v, %v, want a rejected key", response, err)
+	}
+	request.Context.Credentials.AccessToken = "new-key"
+	response, err = srv.ApplyEvents(context.Background(), request)
+	if err != nil || response.GetFault() != nil || len(response.GetResults()) != 2 {
+		t.Fatalf("second try = %v, %v", response, err)
+	}
+	if got := backends.markedEpisodes(); !reflect.DeepEqual(got, []string{"11", "12"}) {
+		t.Fatalf("marked = %v, want [11 12]", got)
+	}
+}
+
 type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

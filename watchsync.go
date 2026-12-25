@@ -139,8 +139,11 @@ func (s *watchSyncServer) ApplyEvents(ctx context.Context, req *pluginv1.WatchSy
 	// An exported history often holds several plays of one episode.
 	watched := make(map[int]bool)
 	reach := &shokoReach{}
+	// The Shoko key is not part of it: Silo sends the events of a batch whose key
+	// was rejected again after a reconnect with a new one.
+	connection := attributes[siloBaseURLKey] + "\n" + attributes[siloProfileIDKey]
 	for _, event := range req.GetEvents() {
-		play := finishedPlay{&s.plays, credentials.GetAccessToken() + "\n" + attributes[siloProfileIDKey], event.GetEventId()}
+		play := finishedPlay{&s.plays, connection, event.GetEventId()}
 		result := applyWatchEvent(ctx, silo, shokoClient, reach, watched, play, event)
 		if fault := result.GetFault(); fault.GetCode() == pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_INVALID_CREDENTIAL {
 			// A rejected key fails every event. Reporting it for the whole
