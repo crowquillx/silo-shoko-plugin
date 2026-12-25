@@ -53,6 +53,8 @@ type Engine struct {
 	applyMu    sync.Mutex
 	applyState *crawlState
 	applyStamp fileStamp
+	// lists says whether sweeps may rely on Shoko's lists.
+	lists listTrust
 }
 
 // Config contains the already validated runtime objects. The engine never

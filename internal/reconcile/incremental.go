@@ -124,6 +124,9 @@ func (e *Engine) rememberView(locked *vfs.Reconciler, state *crawlState, plan to
 	e.viewMu.Unlock()
 }
 
+// setFileTimes is os.Chtimes, which a test makes fail.
+var setFileTimes = os.Chtimes
+
 // confirm dates the snapshot at path now without writing it again: state, read
 // from it, still matches Shoko, so a plugin that restarts soon need not crawl.
 // It returns false if the date could not be set. The caller holds the VFS lock
@@ -134,7 +137,7 @@ func (e *Engine) confirm(path string, state *crawlState) bool {
 	e.viewMu.Lock()
 	defer e.viewMu.Unlock()
 	now := time.Now()
-	if err := os.Chtimes(path, now, now); err != nil {
+	if err := setFileTimes(path, now, now); err != nil {
 		return false
 	}
 	stamp, ok := stampFile(path)
@@ -246,10 +249,10 @@ func (e *Engine) Apply(ctx context.Context, changes Changes) (Outcome, error) {
 // differ, then compares every group with its series, which covers renamed
 // groups and series and seasons that were added, removed or reordered. Groups
 // are compared with Shoko's lists where those can tell, and re-read where
-// they cannot. It costs a fraction of a full crawl, and like Apply only
-// touches the links that change. When nothing changed it writes nothing, and only
-// moves the snapshot's date.
-// Changes to the episodes of a series whose files did not change are left to a
+// they cannot. The first sweep, and one a day, reads every group and checks the
+// lists against that, see listTrust. It costs a fraction of a full crawl, and
+// like Apply only touches the links that change. When nothing changed it writes
+// nothing, and only moves the snapshot's date. Changes to the episodes of a series whose files did not change are left to a
 // full crawl. It fails as Apply does.
 func (e *Engine) Sweep(ctx context.Context) (Outcome, error) {
 	return e.update(ctx, true, func(state *crawlState) error {
@@ -473,12 +476,18 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 	for _, id := range order {
 		state.Files = append(state.Files, listed[id])
 	}
-	groups, err := e.refreshListed(ctx, state)
+	groups, check, err := e.refreshListed(ctx, state)
 	if err != nil {
 		return err
 	}
+	started := time.Now()
 	if err := e.refreshGraph(ctx, state, seriesToFetch, groups); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := e.checkLists(ctx, state, check, time.Since(started)); err != nil {
+			return err
+		}
 	}
 	// A series that no group lists any more has moved to a group the snapshot
 	// does not have. Reading the series names that group.

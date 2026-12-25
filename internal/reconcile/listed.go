@@ -10,6 +10,57 @@ import (
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 )
 
+// listedGroups is what Shoko's lists of all groups and all series say, as the
+// snapshot stores it.
+type listedGroups struct {
+	groups map[int]shoko.Group
+	series map[int]shoko.Series
+	// sizes is how many series each group says it has, and members how many
+	// the lists have.
+	sizes, members map[int]int
+}
+
+func (e *Engine) readLists(ctx context.Context, maxPages int) (*listedGroups, error) {
+	groupList, err := e.client.Groups(ctx, maxPages)
+	if err != nil {
+		return nil, err
+	}
+	seriesList, err := e.client.AllSeries(ctx, maxPages)
+	if err != nil {
+		return nil, err
+	}
+	lists := &listedGroups{
+		groups:  make(map[int]shoko.Group, len(groupList)),
+		series:  make(map[int]shoko.Series, len(seriesList)),
+		sizes:   make(map[int]int, len(groupList)),
+		members: make(map[int]int, len(groupList)),
+	}
+	for _, group := range groupList {
+		lists.groups[group.IDs.ID], lists.sizes[group.IDs.ID] = storedGroup(group.Group), group.Size
+	}
+	for _, item := range seriesList {
+		lists.series[item.IDs.ID] = storedSeries(item)
+	}
+	for _, item := range lists.series {
+		lists.members[item.IDs.ParentGroup]++
+	}
+	return lists, nil
+}
+
+// record returns the group with its series, and false unless the lists show that
+// it still has the series in order, in that order.
+func (l *listedGroups) record(id int, order []int) (groupRecord, bool) {
+	group, listed := l.groups[id]
+	if !listed || l.sizes[id] != len(order) || l.members[id] != len(order) || !orderHolds(id, order, l.series) {
+		return groupRecord{}, false
+	}
+	record := groupRecord{Group: group}
+	for _, member := range order {
+		record.Series = append(record.Series, l.series[member])
+	}
+	return record, true
+}
+
 // refreshListed updates the snapshot's groups and their series from Shoko's
 // lists of all groups and all series, and returns the groups that are not
 // listed, which have to be read one by one. The series of a listed group are
@@ -18,61 +69,50 @@ import (
 // anything.
 //
 // Every group is returned when Shoko does not serve the lists, when they cannot
-// be read, or when they would cost more than they save, as on a server where
-// only a few of many groups are in the mapped folders.
-func (e *Engine) refreshListed(ctx context.Context, state *crawlState) ([]int, error) {
+// be read, when they were found wrong, or when they would cost more than they
+// save, as on a server where only a few of many groups are in the mapped
+// folders. So it is when the lists have to be checked first, with the
+// check to make once the groups are read.
+func (e *Engine) refreshListed(ctx context.Context, state *crawlState) ([]int, *listCheck, error) {
 	known := sortedSet(groupSetOf(state))
 	maxPages := len(known) / 10
-	if maxPages == 0 {
-		return known, nil
+	read, check := e.lists.use()
+	if maxPages == 0 || !read {
+		return known, nil, nil
 	}
-	groupList, err := e.client.Groups(ctx, maxPages)
-	var seriesList []shoko.Series
-	if err == nil {
-		seriesList, err = e.client.AllSeries(ctx, maxPages)
+	if check {
+		return known, e.newListCheck(ctx, state, known), ctx.Err()
 	}
+	lists, err := e.readLists(ctx, maxPages)
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	if err != nil {
-		return known, nil
-	}
-	groups := make(map[int]shoko.Group, len(groupList))
-	sizes := make(map[int]int, len(groupList))
-	for _, group := range groupList {
-		groups[group.IDs.ID], sizes[group.IDs.ID] = storedGroup(group.Group), group.Size
-	}
-	series := make(map[int]shoko.Series, len(seriesList))
-	for _, item := range seriesList {
-		series[item.IDs.ID] = storedSeries(item)
-	}
-	members := make(map[int]int, len(groupList))
-	for _, item := range series {
-		members[item.IDs.ParentGroup]++
+		return known, nil, nil
 	}
 	var unlisted []int
 	unsure := make(map[int]struct{})
 	for _, id := range known {
-		group, listed := groups[id]
 		order := state.GroupSeries[id]
-		if !listed {
+		record, sure := lists.record(id, order)
+		if _, listed := lists.groups[id]; !listed {
 			unlisted = append(unlisted, id)
 			continue
 		}
-		if sizes[id] != len(order) || members[id] != len(order) || !orderHolds(id, order, series) {
+		if !sure {
 			unsure[id] = struct{}{}
 			continue
 		}
-		if !sameRecord(state.Groups[id], group) {
-			state.Groups[id] = group
+		if !sameRecord(state.Groups[id], record.Group) {
+			state.Groups[id] = record.Group
 		}
-		for _, member := range order {
-			if !sameRecord(state.Series[member], series[member]) {
-				state.Series[member] = series[member]
+		for index, member := range order {
+			if !sameRecord(state.Series[member], record.Series[index]) {
+				state.Series[member] = record.Series[index]
 			}
 		}
 	}
-	return unlisted, e.refreshGroups(ctx, state, unsure, groups)
+	return unlisted, nil, e.refreshGroups(ctx, state, unsure, lists.groups)
 }
 
 // orderHolds reports whether the listed series show that the group still has

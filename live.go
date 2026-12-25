@@ -239,7 +239,12 @@ func (l *liveUpdates) sweep(ctx context.Context) bool {
 	}
 	started := time.Now()
 	outcome, err := l.engine.Sweep(ctx)
+	checkedAt, problem := l.engine.ListStatus()
 	l.status.update(func(s *liveStatus) {
+		if problem != "" && problem != s.listsProblem {
+			logf("shokoanime: checking the VFS against Shoko group by group: %s", problem)
+		}
+		s.listsCheckedAt, s.listsProblem = checkedAt, problem
 		s.lastSweepAt, s.lastSweepTook = time.Now(), time.Since(started)
 		s.lastSweepLinks = changedLinks(outcome.Result)
 		s.lastSweepError = ""

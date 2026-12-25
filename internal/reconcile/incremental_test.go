@@ -70,6 +70,8 @@ type fakeShoko struct {
 	// onList runs before a page of those lists is answered, and answers the
 	// request itself if it returns true.
 	onList func(w http.ResponseWriter, path string, page int) bool
+	// listedAs, if set, may change what those lists say before they are sent.
+	listedAs func(path string, list []any) []any
 	// skippedSeries is left out of the list of series, though not of its
 	// group's size, as when it moves between the pages while they are read.
 	skippedSeries int
@@ -141,6 +143,12 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 		start := min((page-1)*size, len(list))
 		write(map[string]any{"total": len(list), "list": list[start:min(start+size, len(list))]})
 	}
+	writeList := func(list []any) {
+		if f.listedAs != nil {
+			list = f.listedAs(path, list)
+		}
+		writePage(list)
+	}
 	forbidden := func() { http.Error(w, "Accessing it is not allowed for the current user", http.StatusForbidden) }
 	switch {
 	case path == "/ManagedFolder":
@@ -180,7 +188,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 				list = append(list, f.groupJSON(group))
 			}
 		}
-		writePage(list)
+		writeList(list)
 	case path == "/Series" && f.lists > 0:
 		list := make([]any, 0)
 		for _, seriesID := range sortedKeys(f.seriesGroup) {
@@ -193,7 +201,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 			}
 			list = append(list, series)
 		}
-		writePage(list)
+		writeList(list)
 	case path == "/Series/AniDB" && f.lists > 0:
 		// Anime without a series are listed too. Shoko 6 leaves restricted
 		// ones out, so it is not the place to find a series' data there.
@@ -207,7 +215,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 				list = append(list, f.seriesJSON(seriesID, 0)["aniDB"])
 			}
 		}
-		writePage(list)
+		writeList(list)
 	case parts[0] == "Series" && len(parts) == 2:
 		group, ok := f.seriesGroup[id]
 		if !ok {

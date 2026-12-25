@@ -45,6 +45,10 @@ type liveStatus struct {
 	lastSweepTook  time.Duration
 	lastSweepLinks int
 	lastSweepError string
+	// listsCheckedAt is when sweeps last found Shoko's lists to be right, and
+	// listsProblem why they do not use them.
+	listsCheckedAt time.Time
+	listsProblem   string
 
 	refreshes        int
 	lastRefreshAt    time.Time
@@ -115,6 +119,8 @@ func (s *liveStatus) report(pending int) map[string]any {
 		"last_sweep_seconds": s.lastSweepTook.Seconds(),
 		"last_sweep_links":   s.lastSweepLinks,
 		"last_sweep_error":   s.lastSweepError,
+		"lists_checked_at":   at(s.listsCheckedAt),
+		"lists_problem":      s.listsProblem,
 		"refreshes":          s.refreshes,
 		"refreshes_pending":  pending,
 		"last_refresh_at":    at(s.lastRefreshAt),

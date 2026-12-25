@@ -156,7 +156,10 @@ func TestSweepComparesListsAsStored(t *testing.T) {
 			if _, err := engine.Step(ctx, 0); err != nil {
 				t.Fatal(err)
 			}
-			sweep := func(engine *Engine, when string, writes bool) {
+			// The first sweep of an engine also reads the 42 groups with their
+			// series, and no series apart.
+			first := want - 1 + 2*42
+			sweep := func(engine *Engine, when string, want int, writes bool) {
 				t.Helper()
 				before := written(t, root)
 				fake.resetRequests()
@@ -170,7 +173,7 @@ func TestSweepComparesListsAsStored(t *testing.T) {
 					t.Fatalf("the sweep %s wrote = %v, want %v", when, !writes, writes)
 				}
 			}
-			sweep(engine, "after the crawl", false)
+			sweep(engine, "after the crawl", first, false)
 
 			// Put the whole records in the snapshot, as 0.9.2 stored them.
 			path := vfs.SnapshotPath(root)
@@ -208,11 +211,11 @@ func TestSweepComparesListsAsStored(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sweep(restarted, "after an update from 0.9.2", true)
+			sweep(restarted, "after an update from 0.9.2", first, true)
 			if info, err := os.Stat(path); err != nil || info.Size() > stored.Size()+100 {
 				t.Fatalf("the snapshot has %d bytes, %v, want about %d", info.Size(), err, stored.Size())
 			}
-			sweep(restarted, "after that", false)
+			sweep(restarted, "after that", want, false)
 		})
 	}
 }
@@ -259,6 +262,37 @@ func TestSweepWithNothingToFindDatesTheSnapshot(t *testing.T) {
 	stamp, _ = stampFile(path)
 	if view, err := engine.View(); err != nil || &view.Plan.Entries[0] != &old.Plan.Entries[0] || engine.applyState == nil || engine.applyStamp != stamp {
 		t.Fatalf("the engine reads the snapshot again after the sweep, %v", err)
+	}
+}
+
+// A sweep that cannot set the snapshot's date writes the snapshot again, as a
+// sweep that found a change does.
+func TestSweepThatCannotDateTheSnapshotCommits(t *testing.T) {
+	ctx := context.Background()
+	engine, root := crawled(t, listedLibrary(6))
+	setFileTimes = func(string, time.Time, time.Time) error { return os.ErrPermission }
+	defer func() { setFileTimes = os.Chtimes }()
+	for range 2 {
+		before := written(t, root)
+		outcome, err := engine.Sweep(ctx)
+		if err != nil || !outcome.Complete || changedLinks(outcome) != 0 {
+			t.Fatalf("sweep = %+v, %v", outcome, err)
+		}
+		if written(t, root) == before {
+			t.Fatal("the snapshot was neither dated nor written")
+		}
+		stamp, _ := stampFile(vfs.SnapshotPath(root))
+		if engine.viewStamp != stamp || engine.applyStamp != stamp || engine.applyState == nil {
+			t.Fatal("the engine does not know the snapshot it wrote")
+		}
+	}
+	setFileTimes = os.Chtimes
+	before := written(t, root)
+	if _, err := engine.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if written(t, root) != before {
+		t.Fatal("a sweep that can date the snapshot again wrote it")
 	}
 }
 
