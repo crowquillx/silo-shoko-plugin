@@ -64,6 +64,10 @@ type runtimeServer struct {
 	lastThemeSync time.Time
 	themeSyncing  atomic.Bool
 
+	// configureMu is held by Configure from start to end, so that overlapping
+	// calls cannot leave the plugin with settings from both.
+	configureMu sync.Mutex
+
 	// stopLive stops following Shoko's events for the current settings, and
 	// live reports on them.
 	liveMu   sync.Mutex
@@ -171,6 +175,8 @@ func (s *runtimeServer) GetManifest(context.Context, *pluginv1.GetManifestReques
 // Settings that cannot be used replace any earlier working ones, so the plugin
 // never keeps running on settings the administrator has since changed.
 func (s *runtimeServer) Configure(_ context.Context, req *pluginv1.ConfigureRequest) (*pluginv1.ConfigureResponse, error) {
+	s.configureMu.Lock()
+	defer s.configureMu.Unlock()
 	next, err := newConfiguredState(req.GetConfig())
 	s.mu.Lock()
 	s.cfg = next.cfg
@@ -181,6 +187,14 @@ func (s *runtimeServer) Configure(_ context.Context, req *pluginv1.ConfigureRequ
 	s.configErr = err
 	s.verifiedUntil = time.Time{}
 	s.mu.Unlock()
+	// Before the wait for the crawl, so that no further live update for the old
+	// settings starts to change their VFS root meanwhile.
+	s.liveMu.Lock()
+	if s.stopLive != nil {
+		s.stopLive()
+	}
+	s.live, s.stopLive = nil, nil
+	s.liveMu.Unlock()
 	// A crawl can no longer start for the old settings, so this stops the
 	// last one that could.
 	s.cancelBackgroundCrawl()
@@ -189,16 +203,11 @@ func (s *runtimeServer) Configure(_ context.Context, req *pluginv1.ConfigureRequ
 	} else {
 		s.animap.Configure(false, "", "")
 	}
-	s.liveMu.Lock()
-	if s.stopLive != nil {
-		s.stopLive()
-		s.stopLive = nil
-	}
-	s.live = nil
 	if err == nil {
+		s.liveMu.Lock()
 		s.live, s.stopLive = s.startLiveUpdates(next)
+		s.liveMu.Unlock()
 	}
-	s.liveMu.Unlock()
 	return &pluginv1.ConfigureResponse{}, nil
 }
 

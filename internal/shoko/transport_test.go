@@ -1,7 +1,9 @@
 package shoko
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"io"
@@ -12,6 +14,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 // cutReply sends half of a reply and closes the connection, or on HTTP/2 resets
@@ -256,5 +261,62 @@ func TestReplyCutOffIsUnreachable(t *testing.T) {
 		if _, err := client.EpisodeWatched(context.Background(), 1); err == nil || !IsUnreachable(err) {
 			t.Errorf("HTTP/2 %t: IsUnreachable(%v) = false, want true", http2, err)
 		}
+	}
+}
+
+// A server that shuts down announces it with a GOAWAY and may close the
+// connection before it has sent a whole reply. That is a dropped connection
+// too.
+func TestReadIsRetriedWhenTheServerGoesAway(t *testing.T) {
+	const reply = `{"IDs":{"ID":7}}`
+	var conns atomic.Int32
+	server := httptest.NewUnstartedServer(nil)
+	server.TLS = &tls.Config{NextProtos: []string{"h2"}}
+	server.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
+		"h2": func(_ *http.Server, conn *tls.Conn, _ http.Handler) {
+			defer conn.Close()
+			first := conns.Add(1) == 1
+			if _, err := io.ReadFull(conn, make([]byte, len(http2.ClientPreface))); err != nil {
+				return
+			}
+			framer := http2.NewFramer(conn, conn)
+			framer.WriteSettings()
+			for {
+				frame, err := framer.ReadFrame()
+				if err != nil {
+					return
+				}
+				request, ok := frame.(*http2.HeadersFrame)
+				if !ok {
+					continue
+				}
+				var header bytes.Buffer
+				hpack.NewEncoder(&header).WriteField(hpack.HeaderField{Name: ":status", Value: "200"})
+				framer.WriteHeaders(http2.HeadersFrameParam{StreamID: request.StreamID, BlockFragment: header.Bytes(), EndHeaders: true})
+				if first {
+					framer.WriteData(request.StreamID, false, []byte(reply[:5]))
+					framer.WriteGoAway(request.StreamID, http2.ErrCodeNo, nil)
+					return
+				}
+				framer.WriteData(request.StreamID, true, []byte(reply))
+			}
+		},
+	}
+	server.StartTLS()
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	client, err := NewClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if series, err := client.Series(context.Background(), 7); err != nil || series.IDs.ID != 7 {
+		t.Fatalf("series = %+v, %v", series.IDs, err)
+	}
+	if got := conns.Load(); got != 2 {
+		t.Fatalf("%d connections, want the read sent again on a second", got)
 	}
 }
