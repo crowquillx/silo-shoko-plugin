@@ -81,6 +81,8 @@ func TestEndToEndFixtureReconcileAndScanJournal(t *testing.T) {
 	}
 
 	runtime := &runtimeServer{}
+	t.Cleanup(runtime.cancelBackgroundCrawl)
+	t.Cleanup(func() { waitForThemeSync(t, runtime) })
 	if _, err := runtime.Configure(context.Background(), &pluginv1.ConfigureRequest{
 		Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: configValue}},
 	}); err != nil {
@@ -177,6 +179,8 @@ func TestEndToEndFixtureReconcileAndScanJournal(t *testing.T) {
 	// window, proving that the marker is backed by VFS state rather than process
 	// memory.
 	restarted := &runtimeServer{}
+	t.Cleanup(restarted.cancelBackgroundCrawl)
+	t.Cleanup(func() { waitForThemeSync(t, restarted) })
 	if _, err := restarted.Configure(context.Background(), &pluginv1.ConfigureRequest{
 		Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: configValue}},
 	}); err != nil {

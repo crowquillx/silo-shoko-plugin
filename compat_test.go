@@ -480,14 +480,34 @@ func TestConfigureStopsRunningBackgroundCrawl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stopped := runtime.crawlDone
 	if _, err := runtime.Configure(context.Background(), &pluginv1.ConfigureRequest{Config: []*pluginv1.ConfigEntry{{Key: "connection", Value: value}}}); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.backgroundCrawlRunning() {
 		t.Fatal("crawl still reported as running after reconfigure")
 	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("Configure returned while the old crawl could still write to its VFS root")
+	}
 	if err := runtime.takeBackgroundCrawlError(); err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+// A crawl that is changing links finishes them, so stopping it must not wait
+// for that without a limit.
+func TestCancelDoesNotWaitForeverForACrawl(t *testing.T) {
+	previous := crawlStopWait
+	crawlStopWait = 10 * time.Millisecond
+	defer func() { crawlStopWait = previous }()
+	canceled := false
+	runtime := &runtimeServer{crawlCancel: func() { canceled = true }, crawlDone: make(chan struct{})}
+	runtime.cancelBackgroundCrawl()
+	if !canceled || runtime.backgroundCrawlRunning() {
+		t.Fatal("the crawl was not stopped")
 	}
 }
 

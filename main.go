@@ -70,8 +70,10 @@ type runtimeServer struct {
 	stopLive context.CancelFunc
 	live     *liveUpdates
 
-	crawlMu       sync.Mutex
-	crawlCancel   context.CancelFunc
+	crawlMu     sync.Mutex
+	crawlCancel context.CancelFunc
+	// crawlDone is closed once the crawl that crawlCancel stops has returned.
+	crawlDone     chan struct{}
 	crawlErr      error
 	verifiedUntil time.Time
 	// images holds the S3 copies of Shoko images in the S3 image mode.
@@ -278,12 +280,14 @@ func (s *runtimeServer) startBackgroundCrawl(engine *reconcile.Engine) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s.crawlCancel = cancel
+	done := make(chan struct{})
+	s.crawlCancel, s.crawlDone = cancel, done
 	s.crawlErr = nil
 	// Live updates call the host too, but they may be off, and a crawl can
 	// outlast the 30 minutes Silo waits before stopping an idle plugin.
 	go keepHostAlive(ctx)
 	go func() {
+		defer close(done)
 		err := runCrawlToCompletion(ctx, engine)
 		s.crawlMu.Lock()
 		defer s.crawlMu.Unlock()
@@ -332,14 +336,32 @@ func logThemeFailures(result vfs.ThemeResult) {
 	}
 }
 
+// crawlStopWait is how long cancelBackgroundCrawl waits for the crawl to stop.
+var crawlStopWait = 5 * time.Second
+
+// cancelBackgroundCrawl stops the background crawl and waits until it no longer
+// writes to its VFS root: a crawl that is stopped still saves its progress. The
+// wait is limited because a crawl that has begun to change links finishes them,
+// which can take minutes on a slow share. The VFS lock keeps that one apart from
+// a new crawl of the same root.
 func (s *runtimeServer) cancelBackgroundCrawl() {
 	s.crawlMu.Lock()
-	defer s.crawlMu.Unlock()
+	var done chan struct{}
 	if s.crawlCancel != nil {
 		s.crawlCancel()
 		s.crawlCancel = nil
+		done = s.crawlDone
 	}
 	s.crawlErr = nil
+	s.crawlMu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(crawlStopWait):
+		fmt.Fprintln(os.Stderr, "shokoanime: the previous crawl is still finishing its changes to the VFS")
+	}
 }
 
 func (s *runtimeServer) backgroundCrawlRunning() bool {
