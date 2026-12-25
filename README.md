@@ -43,6 +43,10 @@ Updates apply to the data of the last full crawl, which the plugin keeps in the 
 
 Silo stops a plugin that nothing has used for 30 minutes, so while live updates are on the plugin calls Silo every 10 minutes to keep running.
 
+If Shoko still lists the files of more than a tenth of the series in the VFS, and of at least three, but says it no longer has those series or does not show them to the API key's user, updates and crawls fail with an error and the VFS stays as it is. The same goes if every series would go, or if Shoko lists no files at all. A Shoko that lost its data, or that is still starting, can answer like that. If the loss is right, for example because you restricted that user's tags, stop using the old VFS: delete the VFS output root and run the **Reconcile Shoko VFS** task, which builds it again from what the user can see.
+
+Before going back to version 0.9.2 or older, stop the plugin and delete `.shokoanime-crawl-state.json` in the VFS output root, if it is there. It holds an unfinished crawl. Older versions do not know that a crawl can leave series out, so they would finish it and remove the links of every series it lacks.
+
 To turn live updates off, switch off **Follow Shoko changes live**. The VFS then changes only when the reconcile task runs. A new plugin process waits 30 seconds before it connects, so the short-lived one Silo starts to test a connection never does.
 
 Silo does not show plugin logs among its own, so the plugin reports how live updates are going in `.shokoanime-live-status.json` in the VFS output root, rewritten at most every 15 seconds: whether it is connected to Shoko, the events and batches it has received, how long the last update and the last hourly check took and how many links they changed, any error, and the Silo refreshes done and waiting. The **Reconcile Shoko VFS** task output reports the same under `live`, but running the task also starts a full crawl.

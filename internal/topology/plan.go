@@ -326,7 +326,7 @@ func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series
 	}
 	groupMarker := ""
 	if groupID != 0 {
-		groupMarker = fmt.Sprintf(" [Shoko Group=%d]", groupID)
+		groupMarker = fmt.Sprintf(groupMarkerStart+"%d]", groupID)
 	}
 	season, number := EpisodeNumbers(episode)
 	if groupID != 0 {
@@ -336,7 +336,7 @@ func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series
 	if series.IDs.AniDB > 0 {
 		anidbMarker = fmt.Sprintf(" "+AniDBAnimeMarker, series.IDs.AniDB)
 	}
-	suffix := fmt.Sprintf(" - S%02dE%02d%s [Shoko Series=%d]%s [Shoko Episode=%d] [Shoko File=%d]%s", season, number, groupMarker, seriesID, anidbMarker, episodeID, file.ID, ext)
+	suffix := fmt.Sprintf(" - S%02dE%02d%s"+seriesMarkerStart+"%d]%s [Shoko Episode=%d] [Shoko File=%d]%s", season, number, groupMarker, seriesID, anidbMarker, episodeID, file.ID, ext)
 	name := truncateBytes(fileTitle(series.Name), maxNameBytes-len(suffix)) + suffix
 	return Entry{
 		StableKey:      stableKey(file.ID, episodeID),
@@ -444,12 +444,33 @@ func stableKey(fileID, episodeID int) string {
 	return "file:" + strconv.Itoa(fileID) + "/episode:" + strconv.Itoa(episodeID)
 }
 
-// KeyFileID returns the Shoko file ID in an entry's stable key, or 0.
-func KeyFileID(key string) int {
-	file, _, _ := strings.Cut(strings.TrimPrefix(key, "file:"), "/")
-	id, _ := strconv.Atoi(file)
+// KeyIDs returns the Shoko file and episode ID in an entry's stable key, or 0
+// for one it does not have.
+func KeyIDs(key string) (fileID, episodeID int) {
+	file, episode, _ := strings.Cut(strings.TrimPrefix(key, "file:"), "/episode:")
+	fileID, _ = strconv.Atoi(file)
+	episodeID, _ = strconv.Atoi(episode)
+	return fileID, episodeID
+}
+
+const (
+	groupMarkerStart  = " [Shoko Group="
+	seriesMarkerStart = " [Shoko Series="
+)
+
+// PathSeriesID returns the Shoko series ID in an entry's logical path, or 0.
+func PathSeriesID(path string) int {
+	at := strings.LastIndex(path, seriesMarkerStart)
+	if at < 0 {
+		return 0
+	}
+	value, _, _ := strings.Cut(path[at+len(seriesMarkerStart):], "]")
+	id, _ := strconv.Atoi(value)
 	return id
 }
+
+// PathHasGroup reports whether an entry's logical path names a Shoko group.
+func PathHasGroup(path string) bool { return strings.Contains(path, groupMarkerStart) }
 
 func safeRelativePath(value string) (string, bool) {
 	// Daily servers report paths with a leading slash and stable servers without

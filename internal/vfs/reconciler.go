@@ -759,14 +759,18 @@ func (r *Reconciler) ensureRoot(create bool) error {
 	return nil
 }
 
-// LinkKeysLocked returns the stable keys of the links the VFS has, while the
-// caller holds WithExclusive.
-func (r *Reconciler) LinkKeysLocked() ([]string, error) {
+// LinksLocked returns the logical path of each link the VFS has by its stable
+// key, while the caller holds WithExclusive.
+func (r *Reconciler) LinksLocked() (map[string]string, error) {
 	manifest, err := r.readManifest()
 	if err != nil {
 		return nil, err
 	}
-	return sortedKeys(manifest.Entries), nil
+	links := make(map[string]string, len(manifest.Entries))
+	for key, item := range manifest.Entries {
+		links[key] = item.LogicalPath
+	}
+	return links, nil
 }
 
 func (r *Reconciler) readManifest() (Manifest, error) {

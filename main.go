@@ -1155,6 +1155,7 @@ func (s *scheduledTaskServer) Run(ctx context.Context, req *pluginv1.RunSchedule
 		plan, result = outcome.Plan, outcome.Result
 		if complete {
 			logReconcileFailures(result)
+			logSkipped(outcome)
 		} else {
 			s.runtime.startBackgroundCrawl(engine)
 		}
