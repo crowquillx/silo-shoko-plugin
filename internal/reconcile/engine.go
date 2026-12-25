@@ -167,14 +167,18 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 		if err != nil {
 			return err
 		}
-		if state == nil || state.Fingerprint != e.fingerprint {
+		resumed := state != nil && state.Fingerprint == e.fingerprint
+		if !resumed {
 			state = e.newState()
 			if err := saveState(vfs.CrawlStatePath(locked.Root()), state); err != nil {
 				return err
 			}
 		}
 		statePath := vfs.CrawlStatePath(locked.Root())
-		lastSave, dirty := time.Now(), false
+		// A resumed state is written again even if the budget ends before
+		// anything is fetched. Versions up to 0.9.2 left much larger files,
+		// and a step that only had time to read one leaves a smaller one.
+		lastSave, dirty := time.Now(), resumed
 		persist := func() error {
 			if !dirty {
 				return nil
@@ -336,7 +340,7 @@ func (e *Engine) fetchFilePage(ctx context.Context, state *crawlState) error {
 	if err != nil {
 		return err
 	}
-	state.Files = append(state.Files, files...)
+	state.Files = append(state.Files, storedFiles(files)...)
 	if state.FolderFiles == nil {
 		state.FolderFiles = make(map[int]int)
 	}
@@ -412,11 +416,11 @@ func (e *Engine) fetchSeries(ctx context.Context, state *crawlState) error {
 			}
 			continue
 		}
-		state.Series[item.id] = item.series
+		state.Series[item.id] = storedSeries(item.series)
 		state.SeriesDone[item.id] = true
 		for _, episode := range item.episodes {
 			if episode.IDs.ID > 0 {
-				state.Episodes[episode.IDs.ID] = episode
+				state.Episodes[episode.IDs.ID] = storedEpisode(episode)
 				state.EpisodeDone[episode.IDs.ID] = true
 			}
 		}
@@ -487,14 +491,14 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 			}
 			continue
 		}
-		state.Groups[item.id] = item.group
+		state.Groups[item.id] = storedGroup(item.group)
 		// Keep Shoko's order: it decides the group's season numbers.
 		memberIDs := make([]int, 0, len(item.series))
 		for _, series := range item.series {
 			if series.IDs.ID <= 0 {
 				continue
 			}
-			state.Series[series.IDs.ID] = series
+			state.Series[series.IDs.ID] = storedSeries(series)
 			if !containsID(memberIDs, series.IDs.ID) {
 				memberIDs = append(memberIDs, series.IDs.ID)
 			}
@@ -601,7 +605,7 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 			}
 			continue
 		}
-		state.Episodes[item.id] = item.episode
+		state.Episodes[item.id] = storedEpisode(item.episode)
 		state.EpisodeDone[item.id] = true
 		parent := item.episode.IDs.ParentSeries
 		if parent > 0 && !containsID(state.SeriesIDs, parent) {
