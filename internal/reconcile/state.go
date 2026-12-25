@@ -33,8 +33,13 @@ const (
 // stopped between any two API calls, the next invocation can resume without
 // asking Shoko to repeat pages that were already committed here.
 type crawlState struct {
-	Version        int                         `json:"version"`
-	Fingerprint    string                      `json:"fingerprint"`
+	Version     int    `json:"version"`
+	Fingerprint string `json:"fingerprint"`
+	// Source and CrawledAt are the Config.Source of the full crawl behind this
+	// state and when it started. Updates keep them. They are empty in a state
+	// written before they existed.
+	Source         string                      `json:"source,omitempty"`
+	CrawledAt      time.Time                   `json:"crawled_at,omitzero"`
 	Phase          phase                       `json:"phase"`
 	FolderIDs      []int                       `json:"folder_ids"`
 	FolderIndex    int                         `json:"folder_index"`

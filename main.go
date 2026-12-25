@@ -244,6 +244,7 @@ func newConfiguredState(entries []*pluginv1.ConfigEntry) (configuredState, error
 		Client:           client,
 		Reconciler:       reconciler,
 		ManagedFolderMap: cfg.ManagedFolderMap,
+		Source:           crawlSource(cfg),
 	})
 	if err != nil {
 		return configuredState{}, err
@@ -263,6 +264,14 @@ func newConfiguredState(entries []*pluginv1.ConfigEntry) (configuredState, error
 		}
 	}
 	return configuredState{cfg: cfg, client: client, reconciler: reconciler, engine: engine, images: images}, nil
+}
+
+// crawlSource identifies what a crawl's result depends on besides the VFS root
+// and the folder map. The API key decides which shows are visible; only a hash
+// of it reaches the disk.
+func crawlSource(cfg config.Connection) string {
+	digest := sha256.Sum256([]byte(strings.Join([]string{version, cfg.BaseURL, cfg.APIKey}, "\x00")))
+	return hex.EncodeToString(digest[:])
 }
 
 // Silo gives a scheduled task about ten seconds, far less than a crawl of a real
@@ -1482,7 +1491,7 @@ func runBootstrap(args []string) error {
 	if err != nil {
 		return err
 	}
-	engine, err := reconcile.New(reconcile.Config{Client: client, Reconciler: reconciler, ManagedFolderMap: cfg.ManagedFolderMap})
+	engine, err := reconcile.New(reconcile.Config{Client: client, Reconciler: reconciler, ManagedFolderMap: cfg.ManagedFolderMap, Source: crawlSource(cfg)})
 	if err != nil {
 		return err
 	}

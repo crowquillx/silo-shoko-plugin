@@ -39,6 +39,7 @@ type Engine struct {
 	folderIDs        []int
 	fingerprint      string
 	concurrency      int
+	source           string
 
 	// viewMu guards view, the snapshot file as last read with its plan, and is
 	// held while the file is read so concurrent callers share one read.
@@ -67,6 +68,11 @@ type Config struct {
 	Reconciler       *vfs.Reconciler
 	ManagedFolderMap map[int]string
 	Concurrency      int
+	// Source identifies what a crawl's result depends on besides the root and
+	// the folder map: the plugin version, the Shoko server and its user. It
+	// does not decide whether a snapshot can be used, only whether it is from
+	// a crawl like the ones this engine does; see SnapshotInfo.
+	Source string
 }
 
 type Outcome struct {
@@ -116,6 +122,7 @@ func New(cfg Config) (*Engine, error) {
 		folderIDs:        folderIDs,
 		fingerprint:      hex.EncodeToString(digest[:]),
 		concurrency:      concurrency,
+		source:           cfg.Source,
 	}, nil
 }
 
@@ -309,6 +316,8 @@ func (e *Engine) newState() *crawlState {
 	return &crawlState{
 		Version:        stateVersion,
 		Fingerprint:    e.fingerprint,
+		Source:         e.source,
+		CrawledAt:      time.Now().UTC(),
 		Phase:          phaseFolders,
 		FolderIDs:      append([]int(nil), e.folderIDs...),
 		ManagedFolders: make(map[int]shoko.ManagedFolder),
