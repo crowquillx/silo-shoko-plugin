@@ -438,7 +438,11 @@ func (e *Engine) fetchSeries(ctx context.Context, state *crawlState) error {
 		state.Phase = phaseGroups
 		return nil
 	}
-	results := e.fetchSeriesBatch(ctx, pending)
+	// Each list may cost a tenth of what reading the series by ID would.
+	if maxPages := len(pending) / 10; maxPages > 0 && state.ListTries < maxListTries {
+		return e.fetchListed(ctx, state, maxPages)
+	}
+	results := e.fetchSeriesBatch(ctx, pending, state.Series)
 	var firstErr error
 	for _, item := range results {
 		if item.err != nil {
@@ -575,14 +579,20 @@ func (e *Engine) fetchGroupBatch(ctx context.Context, ids []int) []groupFetch {
 	return resultList
 }
 
-func (e *Engine) fetchSeriesBatch(ctx context.Context, ids []int) []seriesFetch {
+// fetchSeriesBatch reads the series with these IDs, unless they are known, and
+// their episodes.
+func (e *Engine) fetchSeriesBatch(ctx context.Context, ids []int, known map[int]shoko.Series) []seriesFetch {
 	resultList := lookUp(ctx, e.concurrency, ids, func(id int) (seriesFetch, error) {
-		series, err := e.client.Series(ctx, id)
-		if isMissing(err) {
-			return seriesFetch{id: id, missing: true}, nil
-		}
-		if err != nil {
-			return seriesFetch{id: id, err: err}, err
+		series, ok := known[id]
+		if !ok {
+			var err error
+			series, err = e.client.Series(ctx, id)
+			if isMissing(err) {
+				return seriesFetch{id: id, missing: true}, nil
+			}
+			if err != nil {
+				return seriesFetch{id: id, err: err}, err
+			}
 		}
 		episodes, err := e.client.Episodes(ctx, id)
 		if isMissing(err) {

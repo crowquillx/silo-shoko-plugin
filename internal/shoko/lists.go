@@ -59,22 +59,39 @@ func (c *Client) AllSeries(ctx context.Context, maxPages int) ([]Series, error) 
 	return list, nil
 }
 
+// AllEpisodes lists every episode with files that the API key's user may see
+// and nobody hid in Shoko, each as Episode returns it, with the limits of
+// Groups. Only what keep returns of each is held in memory.
+func (c *Client) AllEpisodes(ctx context.Context, maxPages int, keep func(Episode) Episode) ([]Episode, error) {
+	return readPages(ctx, c, fileListWorkers, maxPages, func(page int) ([]Episode, int, error) {
+		episodes, total, err := listPage[Episode](ctx, c, "/Episode", url.Values{"includeDataFrom": {"AniDB"}}, page, MaxPageSize)
+		for index := range episodes {
+			episodes[index] = keep(episodes[index])
+		}
+		return episodes, total, err
+	})
+}
+
 func listAll[T any](ctx context.Context, c *Client, endpoint string, query url.Values, maxPages int) ([]T, error) {
 	return readPages(ctx, c, c.concurrency, maxPages, func(page int) ([]T, int, error) {
-		values := url.Values{"pageSize": {strconv.Itoa(listPageSize)}, "page": {strconv.Itoa(page)}}
-		for key, value := range query {
-			values[key] = value
-		}
-		var raw json.RawMessage
-		if err := c.get(ctx, endpoint, values, &raw); err != nil {
-			return nil, 0, err
-		}
-		items, total, err := decodePage[T](raw)
-		if err != nil {
-			return nil, 0, fmt.Errorf("shoko: decode %s page %d: %w", endpoint, page, err)
-		}
-		return items, total, nil
+		return listPage[T](ctx, c, endpoint, query, page, listPageSize)
 	})
+}
+
+func listPage[T any](ctx context.Context, c *Client, endpoint string, query url.Values, page, size int) ([]T, int, error) {
+	values := url.Values{"pageSize": {strconv.Itoa(size)}, "page": {strconv.Itoa(page)}}
+	for key, value := range query {
+		values[key] = value
+	}
+	var raw json.RawMessage
+	if err := c.get(ctx, endpoint, values, &raw); err != nil {
+		return nil, 0, err
+	}
+	items, total, err := decodePage[T](raw)
+	if err != nil {
+		return nil, 0, fmt.Errorf("shoko: decode %s page %d: %w", endpoint, page, err)
+	}
+	return items, total, nil
 }
 
 // readPages reads every page of a list, the first by itself since its total
