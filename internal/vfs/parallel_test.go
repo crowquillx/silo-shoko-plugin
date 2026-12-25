@@ -448,7 +448,7 @@ func TestThemesOfDifferentShowsSyncAtOnce(t *testing.T) {
 		t.Errorf("at most %d themes shared at once, want %d", g.most, fsWorkers)
 	}
 	state, err := l.reconciler.readThemeState()
-	if err != nil || len(state.Files) != 19 || len(state.Seen) != 20 {
+	if err != nil || len(state.Files) != 19 || len(state.Seen) != 19 {
 		t.Fatalf("%d themes and %d folders recorded, %v", len(state.Files), len(state.Seen), err)
 	}
 	if again, err := l.syncThemes(t.Context(), pairs); err != nil || !reflect.DeepEqual(again, ThemeResult{}) {
@@ -492,13 +492,17 @@ func TestPairsWithOneVFSFolderSyncInOrder(t *testing.T) {
 }
 
 // A cancelled theme sync records nothing, and the next one takes over what it
-// had already shared.
+// had already shared. Each theme is reported to the host once.
 func TestCancelledThemeSyncIsTakenOver(t *testing.T) {
 	l := newLibrary(t, 20, 2)
 	l.reconcile(t.Context(), l.plan(""))
 	pairs := l.themePairs()
 	for _, pair := range pairs {
 		write(t, filepath.Join(pair.SourceDir, "theme.mp3"), pair.VFSDir)
+	}
+	marker, err := l.reconciler.CurrentMarker(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -513,5 +517,8 @@ func TestCancelledThemeSyncIsTakenOver(t *testing.T) {
 	again, err := l.syncThemes(t.Context(), pairs)
 	if err != nil || again.Linked != 20-result.Linked || len(again.Failures) != 0 {
 		t.Fatalf("second sync = %#v, %v after %d", again, err, result.Linked)
+	}
+	if journal, _, err := l.reconciler.PollChanges(t.Context(), marker); err != nil || len(journal) != 20 {
+		t.Fatalf("journal has %d themes, %v, want 20", len(journal), err)
 	}
 }
