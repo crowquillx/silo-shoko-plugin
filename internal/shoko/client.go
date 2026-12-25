@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -464,6 +465,14 @@ func IsRouteMissing(err error) bool {
 func IsHidden(err error) bool {
 	var httpErr *HTTPError
 	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusForbidden
+}
+
+// IsUnreachable reports whether err is a request that got no complete reply: a
+// refused or dropped connection, or a timeout. Any reply Shoko finished, such
+// as an error status or a body the client cannot decode, is not one.
+func IsUnreachable(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) || connectionDropped(err)
 }
 
 func (c *Client) Series(ctx context.Context, seriesID int) (Series, error) {
