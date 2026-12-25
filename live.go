@@ -37,6 +37,15 @@ const (
 	// catchUpAfter is how old the last commit may be when the plugin starts
 	// listening before a full crawl catches up on changes it did not hear.
 	catchUpAfter = 10 * time.Minute
+	// sweepCatchUpWithin is how old the last commit may be for a sweep to do
+	// that catching up instead of a full crawl. The hourly sweep dates the
+	// snapshot even when nothing changed, so one this recent means the plugin
+	// was listening until at most this long ago.
+	sweepCatchUpWithin = 2 * time.Hour
+	// crawlAtLeastEvery is how old the last full crawl may be for that. The
+	// daily reconcile task keeps it younger; where that task is off, restarts
+	// still crawl about once a day for what only a crawl finds.
+	crawlAtLeastEvery = 26 * time.Hour
 	// posterCheckInterval is how often the Season Posters list is compared
 	// with the last one. That plugin sends no event when a show poster
 	// changes.
@@ -191,9 +200,10 @@ func callHost(ctx context.Context) error {
 }
 
 // Connected catches up on changes made while the plugin was not listening,
-// which Shoko does not replay: with a sweep after a dropped connection, and a
-// full crawl for a process that has just started. A commit made just before
-// the plugin started listening is recent enough to skip that.
+// which Shoko does not replay: with a sweep after a dropped connection or a
+// short restart, and a full crawl for a process that has just started after a
+// longer time. A commit made just before the plugin started listening is
+// recent enough to skip that.
 func (l *liveUpdates) Connected(ctx context.Context, reconnect bool) {
 	l.status.update(func(s *liveStatus) {
 		s.connected = true
@@ -217,10 +227,13 @@ func (l *liveUpdates) Connected(ctx context.Context, reconnect bool) {
 	if l.runtime.backgroundCrawlRunning() {
 		return
 	}
-	// A dropped connection is usually short, and a sweep finds what changed
-	// meanwhile for a fraction of a crawl's cost. A process that has just
-	// started may have missed far more, so it crawls.
-	if reconnect && info.Exists && l.sweep(ctx) {
+	// A dropped connection is usually short, and so is a restart: Silo starts a
+	// new process each time it restarts or the plugin's settings are saved. A
+	// sweep finds what changed meanwhile for a fraction of a crawl's cost. A
+	// process that starts after a longer time may have missed far more, so it
+	// crawls, as it does for another Shoko server or user or plugin version.
+	short := time.Since(info.CommittedAt) < sweepCatchUpWithin && time.Since(info.CrawledAt) < crawlAtLeastEvery
+	if info.Exists && (reconnect || short) && l.sweep(ctx) {
 		return
 	}
 	if ctx.Err() != nil || l.runtime.backgroundCrawlRunning() {

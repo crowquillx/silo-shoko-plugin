@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -36,6 +37,8 @@ type liveFixture struct {
 	updates *liveUpdates
 	runtime *runtimeServer
 	root    string
+	// folderMap is the managed-folder map of the engine.
+	folderMap map[int]string
 
 	mu        sync.Mutex
 	refreshed []string
@@ -163,6 +166,7 @@ func newLiveFixture(t *testing.T) *liveFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixture.folderMap = map[int]string{1: sourceRoot}
 	fixture.runtime = &runtimeServer{engine: engine}
 	fixture.updates = &liveUpdates{
 		runtime:    fixture.runtime,
@@ -508,5 +512,89 @@ func TestKeepAliveCallsTheHostUntilStopped(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("keepAlive did not stop")
+	}
+}
+
+// A restart that kept the plugin from listening for a short while costs a
+// sweep, and still finds what changed meanwhile. Whatever could hide a change
+// from that sweep for longer than before costs a crawl instead.
+func TestLiveUpdatesCatchUpAfterARestart(t *testing.T) {
+	for name, test := range map[string]struct {
+		committed, crawled time.Duration
+		source             string
+		crawl              bool
+	}{
+		"short":                     {committed: time.Hour, crawled: 20 * time.Hour, source: "a"},
+		"long":                      {committed: 3 * time.Hour, crawled: 20 * time.Hour, source: "a", crawl: true},
+		"no crawl for over a day":   {committed: time.Hour, crawled: 27 * time.Hour, source: "a", crawl: true},
+		"another server or version": {committed: time.Hour, crawled: time.Hour, source: "b", crawl: true},
+		"older snapshot":            {committed: time.Hour, source: "a", crawl: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newLiveFixture(t)
+			ctx := context.Background()
+			restart := func(source string) {
+				engine, err := reconcile.New(reconcile.Config{Client: fixture.updates.client, Reconciler: fixture.updates.reconciler, ManagedFolderMap: fixture.folderMap, Source: source})
+				if err != nil {
+					t.Fatal(err)
+				}
+				fixture.updates.engine, fixture.runtime.engine = engine, engine
+			}
+			restart("a")
+			if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+				t.Fatal(err)
+			}
+			path := vfs.SnapshotPath(fixture.root)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state map[string]any
+			if err := json.Unmarshal(data, &state); err != nil {
+				t.Fatal(err)
+			}
+			state["crawled_at"] = time.Now().Add(-test.crawled)
+			if test.crawled == 0 {
+				delete(state, "crawled_at")
+				delete(state, "source")
+			}
+			if data, err = json.Marshal(state); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(-test.committed)
+			if err := os.Chtimes(path, at, at); err != nil {
+				t.Fatal(err)
+			}
+
+			restart(test.source)
+			// Shoko merged the group while the plugin was not running.
+			fixture.mu.Lock()
+			fixture.group = 5
+			fixture.mu.Unlock()
+			fixture.updates.status = &liveStatus{}
+			fixture.updates.Connected(ctx, false)
+			fixture.waitForCrawl(t)
+			if swept := fixture.updates.status.sweeps == 1; swept == test.crawl {
+				t.Fatalf("swept = %v, want %v", swept, !test.crawl)
+			}
+			view, err := fixture.updates.engine.View()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(view.Plan.Entries) != 1 || view.Plan.Entries[0].ShokoGroupID != 5 {
+				t.Fatalf("entries after catching up = %#v", view.Plan.Entries)
+			}
+			info, err := fixture.updates.engine.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Only a full crawl counts as one, and an update keeps its date.
+			if age := time.Since(info.CrawledAt); test.crawl != (age < time.Minute) || !test.crawl && age < test.crawled {
+				t.Fatalf("last crawl %v ago", age)
+			}
+		})
 	}
 }
