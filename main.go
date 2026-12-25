@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -235,15 +236,34 @@ func newConfiguredState(entries []*pluginv1.ConfigEntry) (configuredState, error
 	if err != nil {
 		return configuredState{}, err
 	}
+	state, err := newCrawlState(cfg)
+	if err != nil {
+		return configuredState{}, err
+	}
+	if cfg.ImageMode == config.ImageS3 {
+		state.images, err = imagestore.New(imagestore.Config{
+			Endpoint:        cfg.ImageS3.Endpoint,
+			Region:          cfg.ImageS3.Region,
+			Bucket:          cfg.ImageS3.Bucket,
+			Prefix:          cfg.ImageS3.Prefix,
+			AccessKeyID:     cfg.ImageS3.AccessKeyID,
+			SecretAccessKey: cfg.ImageS3.SecretAccessKey,
+		}, state.client.Image)
+		if err != nil {
+			return configuredState{}, err
+		}
+	}
+	return state, nil
+}
+
+// newCrawlState builds the part of the state a crawl needs, which is all of it
+// but the image store.
+func newCrawlState(cfg config.Connection) (configuredState, error) {
 	client, err := shoko.NewClient(shoko.Config{BaseURL: cfg.BaseURL, APIKey: cfg.APIKey})
 	if err != nil {
 		return configuredState{}, err
 	}
-	sourceRoots := make([]string, 0, len(cfg.ManagedFolderMap))
-	for _, root := range cfg.ManagedFolderMap {
-		sourceRoots = append(sourceRoots, root)
-	}
-	sort.Strings(sourceRoots)
+	sourceRoots := slices.Sorted(maps.Values(cfg.ManagedFolderMap))
 	reconciler, err := vfs.NewReconciler(vfs.Config{Root: cfg.VFSRoot, AllowedSourceRoots: sourceRoots})
 	if err != nil {
 		return configuredState{}, err
@@ -257,21 +277,7 @@ func newConfiguredState(entries []*pluginv1.ConfigEntry) (configuredState, error
 	if err != nil {
 		return configuredState{}, err
 	}
-	var images *imagestore.Store
-	if cfg.ImageMode == config.ImageS3 {
-		images, err = imagestore.New(imagestore.Config{
-			Endpoint:        cfg.ImageS3.Endpoint,
-			Region:          cfg.ImageS3.Region,
-			Bucket:          cfg.ImageS3.Bucket,
-			Prefix:          cfg.ImageS3.Prefix,
-			AccessKeyID:     cfg.ImageS3.AccessKeyID,
-			SecretAccessKey: cfg.ImageS3.SecretAccessKey,
-		}, client.Image)
-		if err != nil {
-			return configuredState{}, err
-		}
-	}
-	return configuredState{cfg: cfg, client: client, reconciler: reconciler, engine: engine, images: images}, nil
+	return configuredState{cfg: cfg, client: client, reconciler: reconciler, engine: engine}, nil
 }
 
 // crawlSource identifies what a crawl's result depends on besides the VFS root
@@ -462,7 +468,7 @@ func (s *runtimeServer) verifyConnection(ctx context.Context) error {
 		}
 	}
 	if cfg.SiloBaseURL != "" {
-		admin := silocatalog.NewAdmin(silocatalog.AdminConfig{BaseURL: cfg.SiloBaseURL, APIKey: cfg.SiloAPIKey}, nil)
+		admin := silocatalog.NewAdmin(silocatalog.AdminConfig{BaseURL: cfg.SiloBaseURL, APIKey: cfg.SiloAPIKey})
 		if _, err := admin.Libraries(ctx); err != nil {
 			return fmt.Errorf("shokoanime: the Silo settings for refreshes do not work: %w", err)
 		}
@@ -528,17 +534,12 @@ func (s *runtimeServer) plan(ctx context.Context) (topology.Plan, *vfs.Reconcile
 	if err != nil {
 		return topology.Plan{}, nil, err
 	}
-	folderIDs := make([]int, 0, len(cfg.ManagedFolderMap))
-	for id := range cfg.ManagedFolderMap {
-		folderIDs = append(folderIDs, id)
-	}
-	sort.Ints(folderIDs)
+	folderIDs := slices.Sorted(maps.Keys(cfg.ManagedFolderMap))
 	snapshot, err := client.Snapshot(ctx, folderIDs)
 	if err != nil {
 		return topology.Plan{}, nil, err
 	}
 	plan, err := topology.Build(snapshot, topology.Policy{
-		Mode:             topology.ModeAniDB,
 		VFSRoot:          cfg.VFSRoot,
 		ManagedFolderMap: cfg.ManagedFolderMap,
 	})
@@ -635,9 +636,6 @@ func (s *metadataServer) GetMetadata(ctx context.Context, req *pluginv1.GetMetad
 			episodeID = positiveID(providerIDs["shoko_episode"])
 		}
 		if episodeID == 0 {
-			episodeID = typedPrimaryID(req.GetProviderId(), "episode")
-		}
-		if episodeID == 0 {
 			return &pluginv1.GetMetadataResponse{}, nil
 		}
 		episode, err := client.Episode(ctx, episodeID)
@@ -670,9 +668,6 @@ func (s *metadataServer) GetMetadata(ctx context.Context, req *pluginv1.GetMetad
 	seriesID := token.SeriesID
 	if seriesID == 0 {
 		seriesID = positiveID(providerIDs["shoko_series"])
-	}
-	if seriesID == 0 {
-		seriesID = typedPrimaryID(req.GetProviderId(), "series")
 	}
 	if seriesID == 0 && token.EpisodeID > 0 {
 		episode, err := client.Episode(ctx, token.EpisodeID)
@@ -742,11 +737,7 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 		season, _ := topology.EpisodeNumbers(episode)
 		seasons[season] = struct{}{}
 	}
-	numbers := make([]int, 0, len(seasons))
-	for number := range seasons {
-		numbers = append(numbers, number)
-	}
-	sort.Ints(numbers)
+	numbers := slices.Sorted(maps.Keys(seasons))
 	response := &pluginv1.GetSeasonsResponse{Seasons: make([]*pluginv1.SeasonRecord, 0, len(numbers))}
 	for _, number := range numbers {
 		seasonIDs := map[string]string{
@@ -903,14 +894,8 @@ func (s *runtimeServer) seasonImages(ctx context.Context, client *shoko.Client, 
 		if err != nil {
 			return nil, err
 		}
-		records := withShowPoster(seasonImageRecords(group.Images, season), s.specialsPoster(ctx, client, groupID), language)
-		for _, record := range records.GetImages() {
-			if record.SeasonNumber == nil {
-				number := int32(season)
-				record.SeasonNumber = &number
-			}
-		}
-		return records, nil
+		records := withShowPoster(imageRecords(group.Images), s.specialsPoster(ctx, client, groupID), language)
+		return seasonImageRecords(records, season), nil
 	case groupID > 0:
 		members, err := s.seasonMembers(ctx, client, groupID)
 		if err != nil {
@@ -919,7 +904,7 @@ func (s *runtimeServer) seasonImages(ctx context.Context, client *shoko.Client, 
 		layout := topology.NewGroupLayout(members)
 		for _, series := range layout.OrderedMembers {
 			if layout.SeasonNumber(series.IDs.ID) == season {
-				return seasonImageRecords(series.Images, season), nil
+				return seasonImageRecords(imageRecords(series.Images), season), nil
 			}
 		}
 	case seriesID > 0 && (season == 0 || season == 1):
@@ -927,17 +912,17 @@ func (s *runtimeServer) seasonImages(ctx context.Context, client *shoko.Client, 
 		if err != nil {
 			return nil, err
 		}
-		return seasonImageRecords(series.Images, season), nil
+		return seasonImageRecords(imageRecords(series.Images), season), nil
 	}
 	return &pluginv1.GetImagesResponse{}, nil
 }
 
-// seasonImageRecords is imageRecords limited to the kinds Silo keeps for a
-// season, with every record marked as that season's.
-func seasonImageRecords(images shoko.Images, season int) *pluginv1.GetImagesResponse {
+// seasonImageRecords limits records to the kinds Silo keeps for a season, with
+// every record marked as that season's.
+func seasonImageRecords(records *pluginv1.GetImagesResponse, season int) *pluginv1.GetImagesResponse {
 	number := int32(season)
 	response := &pluginv1.GetImagesResponse{}
-	for _, record := range imageRecords(images).GetImages() {
+	for _, record := range records.GetImages() {
 		if record.GetKind() != "poster" && record.GetKind() != "backdrop" {
 			continue
 		}
@@ -994,7 +979,8 @@ const imageCopyConcurrency = 4
 // imageURL resolves one image path for the configured image mode. When the S3
 // copy fails, the URL is empty: Silo does not cache an empty answer and asks
 // again, while it would reuse Shoko's own URL, which the S3 mode is for not
-// having to make public, for minutes after the bucket is back.
+// having to make public, for minutes after the bucket is back. The base URL is
+// validated at configure time and can carry no credentials, query, or fragment.
 func (s *runtimeServer) imageURL(ctx context.Context, cfg config.Connection, barePath string) string {
 	imageID, ok := shokoImageID(barePath)
 	if !ok {
@@ -1240,10 +1226,7 @@ func taskMessage(dryRun, complete bool, filesFetched, entries int, result vfs.Re
 }
 
 func taskOutput(dryRun, complete bool, phase string, filesFetched, seriesFetched, episodesFetched int, plan topology.Plan, result vfs.Result) (*structpb.Struct, error) {
-	actionLimit := len(result.Actions)
-	if actionLimit > maxTaskOutputActions {
-		actionLimit = maxTaskOutputActions
-	}
+	actionLimit := min(len(result.Actions), maxTaskOutputActions)
 	actions := make([]any, 0, actionLimit)
 	for _, action := range result.Actions[:actionLimit] {
 		actions = append(actions, map[string]any{
@@ -1311,9 +1294,6 @@ type scanSourceServer struct {
 }
 
 func (s *scanSourceServer) PollChanges(ctx context.Context, req *pluginv1.PollChangesRequest) (*pluginv1.PollChangesResponse, error) {
-	if s == nil || s.runtime == nil {
-		return nil, fmt.Errorf("shokoanime: scan source is not configured")
-	}
 	reconciler, err := s.runtime.reconcilerState()
 	if err != nil {
 		return nil, err
@@ -1497,24 +1477,11 @@ func runBootstrap(args []string) error {
 	if err != nil {
 		return err
 	}
-	client, err := shoko.NewClient(shoko.Config{BaseURL: cfg.BaseURL, APIKey: cfg.APIKey})
+	state, err := newCrawlState(cfg)
 	if err != nil {
 		return err
 	}
-	sourceRoots := make([]string, 0, len(cfg.ManagedFolderMap))
-	for _, root := range cfg.ManagedFolderMap {
-		sourceRoots = append(sourceRoots, root)
-	}
-	sort.Strings(sourceRoots)
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: cfg.VFSRoot, AllowedSourceRoots: sourceRoots})
-	if err != nil {
-		return err
-	}
-	engine, err := reconcile.New(reconcile.Config{Client: client, Reconciler: reconciler, ManagedFolderMap: cfg.ManagedFolderMap, Source: crawlSource(cfg)})
-	if err != nil {
-		return err
-	}
-	outcome, err := engine.Step(context.Background(), 0)
+	outcome, err := state.engine.Step(context.Background(), 0)
 	if err != nil {
 		return err
 	}
@@ -1621,14 +1588,6 @@ func requestToken(providerIDs map[string]string, paths ...string) identity.Token
 	}
 }
 
-func completeAirDate(series shoko.Series) (time.Time, bool) {
-	if series.AniDB == nil {
-		return time.Time{}, false
-	}
-	date, err := time.Parse("2006-01-02", series.AniDB.AirDate)
-	return date, err == nil
-}
-
 // groupAndSeries reads a group and its series at the same time.
 func groupAndSeries(ctx context.Context, client *shoko.Client, groupID int) (shoko.Group, []shoko.Series, error) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -1658,7 +1617,7 @@ func yearFromMembers(ctx context.Context, client *shoko.Client, group shoko.Grou
 	}
 	var earliest time.Time
 	for _, member := range members {
-		date, ok := completeAirDate(member)
+		date, ok := member.AniDB.CompleteAirDate()
 		if ok && (earliest.IsZero() || date.Before(earliest)) {
 			earliest = date
 		}
@@ -1920,34 +1879,20 @@ func shokoImageID(barePath string) (string, bool) {
 	return imageID, true
 }
 
-// resolveShokoImagePath resolves an image path against a Shoko base URL, which
-// is validated at configure time and can carry no credentials, query, or
-// fragment. Invalid paths resolve to an empty string.
-func resolveShokoImagePath(barePath, baseURL string) string {
-	imageID, ok := shokoImageID(barePath)
-	if !ok {
-		return ""
-	}
-	return strings.TrimRight(baseURL, "/") + shokoImageEndpointPrefix + imageID
-}
-
 func seriesSearchResult(series shoko.Series, itemType string) *pluginv1.ProviderSearchResult {
 	if itemType == "" {
 		itemType = "series"
 	}
-	result := &pluginv1.ProviderSearchResult{
+	return &pluginv1.ProviderSearchResult{
 		ProviderId:    fmt.Sprintf("series:%d", series.IDs.ID),
 		ItemType:      itemType,
 		Title:         series.Name,
 		OriginalTitle: series.Name,
 		Year:          int32(series.AniDB.AirYear()),
 		Overview:      sanitizeDescription(series.Description),
-		ProviderIds:   idsStruct(seriesIDs(series)),
+		ProviderIds:   stringStruct(seriesIDs(series)),
+		ImageUrl:      selectedPosterPath(series.Images),
 	}
-	if poster := selectImage(series.Images.Posters); poster != nil {
-		result.ImageUrl = imagePath(*poster)
-	}
-	return result
 }
 
 func groupSearchResult(group shoko.Group, itemType string, year int) *pluginv1.ProviderSearchResult {
@@ -1961,7 +1906,7 @@ func groupSearchResult(group shoko.Group, itemType string, year int) *pluginv1.P
 		OriginalTitle: group.Name,
 		Year:          int32(year),
 		Overview:      sanitizeDescription(group.Description),
-		ProviderIds:   idsStruct(groupIDs(group)),
+		ProviderIds:   stringStruct(groupIDs(group)),
 	}
 }
 
@@ -1975,7 +1920,7 @@ func episodeSearchResult(episode shoko.Episode, itemType string) *pluginv1.Provi
 		Title:         episodeTitle(episode),
 		OriginalTitle: episode.Name,
 		Overview:      sanitizeDescription(episode.Description),
-		ProviderIds:   idsStruct(episodeIDs(episode)),
+		ProviderIds:   stringStruct(episodeIDs(episode)),
 	}
 }
 
@@ -1984,14 +1929,13 @@ func seriesMetadata(series shoko.Series, itemType string) *pluginv1.MetadataItem
 		itemType = "series"
 	}
 	item := &pluginv1.MetadataItem{
-		ProviderId:           fmt.Sprintf("series:%d", series.IDs.ID),
-		ItemType:             itemType,
-		Title:                series.Name,
-		OriginalTitle:        series.Name,
-		Year:                 int32(series.AniDB.AirYear()),
-		Overview:             sanitizeDescription(series.Description),
-		ProviderIds:          idsStruct(seriesIDs(series)),
-		TitleAliasesComplete: false,
+		ProviderId:    fmt.Sprintf("series:%d", series.IDs.ID),
+		ItemType:      itemType,
+		Title:         series.Name,
+		OriginalTitle: series.Name,
+		Year:          int32(series.AniDB.AirYear()),
+		Overview:      sanitizeDescription(series.Description),
+		ProviderIds:   stringStruct(seriesIDs(series)),
 	}
 	applyArtwork(item, series.Images)
 	return item
@@ -2002,14 +1946,13 @@ func groupMetadata(group shoko.Group, itemType string, year int) *pluginv1.Metad
 		itemType = "series"
 	}
 	item := &pluginv1.MetadataItem{
-		ProviderId:           fmt.Sprintf("group:%d", group.IDs.ID),
-		ItemType:             itemType,
-		Title:                group.Name,
-		OriginalTitle:        group.Name,
-		Year:                 int32(year),
-		Overview:             sanitizeDescription(group.Description),
-		ProviderIds:          idsStruct(groupIDs(group)),
-		TitleAliasesComplete: false,
+		ProviderId:    fmt.Sprintf("group:%d", group.IDs.ID),
+		ItemType:      itemType,
+		Title:         group.Name,
+		OriginalTitle: group.Name,
+		Year:          int32(year),
+		Overview:      sanitizeDescription(group.Description),
+		ProviderIds:   stringStruct(groupIDs(group)),
 	}
 	applyArtwork(item, group.Images)
 	return item
@@ -2025,7 +1968,7 @@ func episodeMetadata(episode shoko.Episode, itemType string) *pluginv1.MetadataI
 		Title:         episodeTitle(episode),
 		OriginalTitle: episode.Name,
 		Overview:      sanitizeDescription(episode.Description),
-		ProviderIds:   idsStruct(episodeIDs(episode)),
+		ProviderIds:   stringStruct(episodeIDs(episode)),
 	}
 }
 
@@ -2071,10 +2014,6 @@ func episodeIDs(episode shoko.Episode) map[string]string {
 		ids["tmdb"] = strconv.Itoa(episode.IDs.TMDB.Episode[0])
 	}
 	return ids
-}
-
-func idsStruct(ids map[string]string) *structpb.Struct {
-	return stringStruct(ids)
 }
 
 // diagnosticSummary counts the diagnostics by message, most common first, as

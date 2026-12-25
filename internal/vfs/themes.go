@@ -11,12 +11,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -105,31 +105,13 @@ type ThemeResult struct {
 	Failures    []Failure `json:"failures,omitempty"`
 }
 
-// SyncThemes syncs the theme songs of the pairs saved by the last reconcile.
-func (r *Reconciler) SyncThemes(ctx context.Context) (ThemeResult, error) {
-	var result ThemeResult
-	if _, err := os.Lstat(r.config.Root); os.IsNotExist(err) {
-		return result, nil
-	}
-	err := r.WithExclusive(ctx, func(locked *Reconciler) error {
-		var err error
-		result, err = locked.SyncThemesLocked(ctx, nil)
-		return err
-	})
-	return result, err
-}
-
-// SyncThemesLocked syncs theme songs while the caller holds WithExclusive. A
-// non-nil pairs replaces the saved pairs, as a reconcile does.
-func (r *Reconciler) SyncThemesLocked(ctx context.Context, pairs *[]topology.ThemePair) (ThemeResult, error) {
-	return r.SyncThemesLockedIn(ctx, pairs, nil)
-}
-
-// SyncThemesLockedIn is SyncThemesLocked limited to the pairs whose VFS
-// folder is in only, such as the show and season folders whose links just
-// changed. Every pair is still saved, and themes of pairs that are gone are
-// still removed. Reading the media folder of every show costs too much on a
-// slow share for each small update; a nil only syncs every pair.
+// SyncThemesLockedIn syncs theme songs while the caller holds WithExclusive. A
+// non-nil pairs replaces the saved pairs, as a reconcile does. The sync is
+// limited to the pairs whose VFS folder is in only, such as the show and season
+// folders whose links just changed. Every pair is still saved, and themes of
+// pairs that are gone are still removed. Reading the media folder of every show
+// costs too much on a slow share for each small update; a nil only syncs every
+// pair.
 func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.ThemePair, only map[string]bool) (ThemeResult, error) {
 	var result ThemeResult
 	state, err := r.readThemeState()
@@ -159,7 +141,7 @@ func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.T
 		err     error
 	}
 	outcomes := make([]outcome, len(state.Pairs))
-	names := sortedKeys(shows)
+	names := slices.Sorted(maps.Keys(shows))
 	parallel(len(names), func(n int) {
 		for _, i := range shows[names[n]] {
 			if outcomes[i].err = ctx.Err(); outcomes[i].err != nil {
@@ -189,7 +171,7 @@ func (r *Reconciler) SyncThemesLockedIn(ctx context.Context, pairs *[]topology.T
 	// placed there go with it; files written into the VFS stay.
 	var orphans []string
 	var records []themeRecord
-	for _, key := range sortedKeys(state.Files) {
+	for _, key := range slices.Sorted(maps.Keys(state.Files)) {
 		record := state.Files[key]
 		if _, kept := current[record.VFSDir]; kept {
 			continue
@@ -295,7 +277,7 @@ func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, r
 	inVFS := vfsThemes(vfsDir)
 
 	var changed []string
-	for _, name := range sortedKeys(sources) {
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		sourcePath := sources[name]
 		key := path.Join(pair.VFSDir, name)
 		vfsPath := filepath.Join(vfsDir, filepath.FromSlash(name))
@@ -343,7 +325,7 @@ func (r *Reconciler) syncThemePair(pair topology.ThemePair, state *themeState, r
 		}
 	}
 
-	for _, name := range sortedKeys(inVFS) {
+	for _, name := range slices.Sorted(maps.Keys(inVFS)) {
 		vfsInfo := inVFS[name]
 		key := path.Join(pair.VFSDir, name)
 		vfsPath := filepath.Join(vfsDir, filepath.FromSlash(name))
@@ -662,15 +644,6 @@ func fileHash(file string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
-}
-
-func sortedKeys[V any](values map[string]V) []string {
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // SettledLocked reports whether the change journal can be read and the saved

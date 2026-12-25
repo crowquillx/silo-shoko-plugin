@@ -23,7 +23,7 @@ func TestBuildCreatesStableLogicalEpisodeEntry(t *testing.T) {
 		Series:   map[int]shoko.Series{7: {IDs: shoko.IDs{ID: 7}, Name: "My Show", AniDB: &shoko.AnimeMetadata{AirDate: "2014-07-06"}}},
 		Episodes: map[int]shoko.Episode{42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, Name: "Episode one", AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 1}}},
 	}
-	plan, err := Build(snapshot, Policy{Mode: ModeAniDB, VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})
+	plan, err := Build(snapshot, Policy{VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestBuildReportsAFileLinkedOnlyToOtherSources(t *testing.T) {
 			},
 		},
 	}
-	plan, err := Build(snapshot, Policy{Mode: ModeAniDB, VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})
+	plan, err := Build(snapshot, Policy{VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,6 @@ import (
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	"github.com/crowquillx/silo-shoko-plugin/internal/config"
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
-	"github.com/crowquillx/silo-shoko-plugin/internal/vfs"
 )
 
 const (
@@ -149,15 +148,8 @@ func itemJSON(id string, played bool, files ...string) string {
 
 func configuredWatchSync(t *testing.T, baseURL string) *watchSyncServer {
 	t.Helper()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: baseURL, APIKey: "admin-key"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt := &runtimeServer{cfg: config.Connection{BaseURL: baseURL, APIKey: "admin-key"}, client: client, reconciler: reconciler}
+	rt := serverFor(t, baseURL).runtime
+	rt.cfg = config.Connection{BaseURL: baseURL, APIKey: "admin-key"}
 	return &watchSyncServer{runtime: rt}
 }
 
@@ -229,7 +221,7 @@ func TestManifestAdvertisesShokoWatchSync(t *testing.T) {
 		// Exporting watched history would send every play the profile ever
 		// finished to Shoko on connect, not only new completions.
 		if !descriptor.GetExportWatched() || !descriptor.GetImportWatched() {
-			t.Fatalf("watch sync capability must scrobble and import, not export: %v", descriptor)
+			t.Fatalf("watch sync capability must import and export watched history: %v", descriptor)
 		}
 		// Silo's import switch is on for every new connection, so the
 		// plugin's own switch keeps importing off until a profile wants it.

@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
-	"github.com/crowquillx/silo-shoko-plugin/internal/vfs"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -22,8 +20,6 @@ func TestMovieGroupGivesEachMovieASeason(t *testing.T) {
 	)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/plugin/season-posters/show-posters":
-			http.NotFound(w, r) // Season Posters is not installed.
 		case "/api/v3/Group/5":
 			fmt.Fprintf(w, `{"ids":{"id":5,"mainSeries":10},"name":"Movie Collection","images":{"posters":[{"uid":%q,"available":true,"preferred":true}]}}`, groupPoster)
 		case "/api/v3/Group/5/Series":
@@ -38,19 +34,11 @@ func TestMovieGroupGivesEachMovieASeason(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	metadata := serverFor(t, server.URL)
 	providerIDs, err := structpb.NewStruct(map[string]any{"shoko_group": "5"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata := &metadataServer{runtime: &runtimeServer{client: client, reconciler: reconciler}}
 
 	seasons, err := metadata.GetSeasons(context.Background(), &pluginv1.GetSeasonsRequest{ProviderIds: providerIDs})
 	if err != nil {
@@ -176,8 +164,6 @@ func TestSeasonArtworkGallery(t *testing.T) {
 	image := func(uid string) string { return fmt.Sprintf(`{"uid":%q,"available":true}`, uid) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/plugin/season-posters/show-posters":
-			http.NotFound(w, r) // Season Posters is not installed.
 		case "/api/v3/Group/5":
 			fmt.Fprintf(w, `{"ids":{"id":5,"mainSeries":10},"name":"Group","images":{"posters":[%s],"backdrops":[%s]}}`, image(groupPoster), image(groupBackdrop))
 		case "/api/v3/Group/5/Series":
@@ -192,15 +178,7 @@ func TestSeasonArtworkGallery(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	metadata := &metadataServer{runtime: &runtimeServer{client: client, reconciler: reconciler}}
+	metadata := serverFor(t, server.URL)
 	season := func(number int32) *int32 { return &number }
 	ids := func(values map[string]any) *structpb.Struct {
 		t.Helper()
@@ -308,15 +286,7 @@ func TestSeasonsCarryTheirOwnBackdrop(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	metadata := &metadataServer{runtime: &runtimeServer{client: client, reconciler: reconciler}}
+	metadata := serverFor(t, server.URL)
 	lone, err := metadata.GetSeasons(context.Background(), &pluginv1.GetSeasonsRequest{SeriesProviderId: "series:7"})
 	if err != nil {
 		t.Fatal(err)

@@ -82,18 +82,23 @@ type Client struct {
 	primaryRead bool
 }
 
-// NewClient returns a client for config. A nil httpClient uses a default with
-// a request timeout that does not follow redirects, so the API key is never
-// sent to another host.
+// defaultHTTPClient has a request timeout and does not follow redirects, so
+// the API key is never sent to another host.
+func defaultHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:       requestTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// NewClient returns a client for config. A nil httpClient uses
+// defaultHTTPClient.
 func NewClient(config Config, httpClient *http.Client) *Client {
 	config.BaseURL = strings.TrimRight(strings.TrimSpace(config.BaseURL), "/")
 	config.APIKey = strings.TrimSpace(config.APIKey)
 	config.ProfileID = strings.TrimSpace(config.ProfileID)
 	if httpClient == nil {
-		httpClient = &http.Client{
-			Timeout:       requestTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
+		httpClient = defaultHTTPClient()
 	}
 	return &Client{config: config, http: httpClient}
 }

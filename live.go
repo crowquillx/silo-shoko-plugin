@@ -131,7 +131,7 @@ func (s *runtimeServer) startLiveUpdates(state configuredState) (*liveUpdates, c
 		status:     status,
 	}
 	if state.cfg.SiloBaseURL != "" && state.cfg.SiloAPIKey != "" {
-		updates.admin = silocatalog.NewAdmin(silocatalog.AdminConfig{BaseURL: state.cfg.SiloBaseURL, APIKey: state.cfg.SiloAPIKey}, nil)
+		updates.admin = silocatalog.NewAdmin(silocatalog.AdminConfig{BaseURL: state.cfg.SiloBaseURL, APIKey: state.cfg.SiloAPIKey})
 		updates.queue = newRefreshQueue(updates.refreshShow)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

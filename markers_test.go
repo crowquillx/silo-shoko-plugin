@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -16,8 +15,6 @@ import (
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	"github.com/crowquillx/silo-shoko-plugin/internal/introdb"
-	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
-	"github.com/crowquillx/silo-shoko-plugin/internal/vfs"
 )
 
 // markerFixture serves a fake Shoko, which knows TMDB episode 1183965 as
@@ -67,15 +64,9 @@ func newMarkerFixture(t *testing.T) *markerFixture {
 		fmt.Fprint(w, answer)
 	}))
 	t.Cleanup(introServer.Close)
-	client, err := shoko.NewClient(shoko.Config{BaseURL: shokoServer.URL, APIKey: "secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{t.TempDir()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.server = &markerServer{runtime: &runtimeServer{client: client, reconciler: reconciler, introBaseURL: introServer.URL}}
+	runtime := serverFor(t, shokoServer.URL).runtime
+	runtime.introBaseURL = introServer.URL
+	f.server = &markerServer{runtime: runtime}
 	return f
 }
 

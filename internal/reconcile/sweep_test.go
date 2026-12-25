@@ -17,13 +17,20 @@ import (
 
 func newSweepEngine(t *testing.T, fake *fakeShoko) (*Engine, string) {
 	t.Helper()
+	fake.requests = make(map[string]int)
+	return newEngineFor(t, fake.handler)
+}
+
+// newEngineFor returns an engine for a Shoko that handler answers for, and the
+// VFS root it writes, which does not exist yet.
+func newEngineFor(t *testing.T, handler http.HandlerFunc) (*Engine, string) {
+	t.Helper()
 	sourceRoot := filepath.Join(t.TempDir(), "source")
 	outputRoot := filepath.Join(t.TempDir(), "vfs")
 	if err := os.MkdirAll(sourceRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fake.requests = make(map[string]int)
-	server := httptest.NewServer(http.HandlerFunc(fake.handler))
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
 	if err != nil {
@@ -191,10 +198,7 @@ func TestFirstSweepRepairsLinksOnDisk(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				engine, err := New(Config{Client: before.client, Reconciler: before.reconciler, ManagedFolderMap: before.managedFolderMap})
-				if err != nil {
-					t.Fatal(err)
-				}
+				engine := restartedEngine(t, before)
 				if updateFirst {
 					if _, err := engine.Apply(ctx, Changes{Series: []int{101}}); err != nil {
 						t.Fatal(err)

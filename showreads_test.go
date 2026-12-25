@@ -117,12 +117,8 @@ func oldest(t *testing.T, message proto.Message) int64 {
 // showCall makes one of the calls Silo refreshes group 5 with: "search",
 // "metadata", "images", "seasons", or the number of a season.
 func showCall(ctx context.Context, server *metadataServer, name string) (proto.Message, error) {
-	return groupCall(ctx, server, 5, name)
-}
-
-func groupCall(ctx context.Context, server *metadataServer, group int, name string) (proto.Message, error) {
-	id := fmt.Sprintf("group:%d", group)
-	ids := stringStruct(map[string]string{"shoko": id, "shoko_group": strconv.Itoa(group)})
+	id := "group:5"
+	ids := stringStruct(map[string]string{"shoko": id, "shoko_group": "5"})
 	switch name {
 	case "search":
 		return server.Search(ctx, &pluginv1.SearchMetadataRequest{ItemType: "series", ProviderIds: ids})

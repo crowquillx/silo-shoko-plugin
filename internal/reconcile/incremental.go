@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -207,17 +209,6 @@ func (e *Engine) crawledAt(state *crawlState) time.Time {
 	return state.CrawledAt
 }
 
-// SnapshotData returns the Shoko data behind the last commit, which must not
-// be changed. It fails with ErrNoSnapshot when there is none for the current
-// settings.
-func (e *Engine) SnapshotData(context.Context) (shoko.Snapshot, error) {
-	view, err := e.View()
-	if err != nil {
-		return shoko.Snapshot{}, err
-	}
-	return view.Snapshot, nil
-}
-
 // GroupMembers returns a group's series in the order the VFS numbers its
 // seasons, and false when the last commit does not have the group.
 func (e *Engine) GroupMembers(groupID int) ([]shoko.Series, bool) {
@@ -369,7 +360,7 @@ func (e *Engine) update(ctx context.Context, sweeping bool, read func(*crawlStat
 // checkApplicable fails when a full crawl has to commit before changes can be
 // applied.
 func (e *Engine) checkApplicable(locked *vfs.Reconciler) error {
-	if err := locked.EnsureRootLocked(); err != nil {
+	if err := locked.EnsureRoot(); err != nil {
 		return err
 	}
 	if _, err := os.Lstat(vfs.CrawlStatePath(locked.Root())); err == nil {
@@ -412,13 +403,9 @@ func (e *Engine) refresh(ctx context.Context, state *crawlState, changes Changes
 		return err
 	}
 	if len(files) > 0 {
-		byID := make(map[int]shoko.File, len(files))
-		for id, file := range files {
-			byID[id] = file.value
-		}
 		kept := state.Files[:0]
 		for _, file := range state.Files {
-			if _, changed := byID[file.ID]; changed {
+			if _, changed := files[file.ID]; changed {
 				// The old links tell which series lose an episode.
 				for id := range fileSeriesIDs(file) {
 					seriesToFetch[id] = struct{}{}
@@ -581,8 +568,8 @@ func (e *Engine) refreshGraph(ctx context.Context, state *crawlState, seriesToFe
 			break
 		}
 	}
-	state.SeriesIDs = sortedSet(seriesSetOf(state))
-	state.GroupIDs = sortedSet(groupSetOf(state))
+	state.SeriesIDs = sortedKeys(state.Series)
+	state.GroupIDs = sortedKeys(state.Groups)
 	return nil
 }
 
@@ -619,7 +606,7 @@ func (e *Engine) refreshSeries(ctx context.Context, state *crawlState, ids map[i
 			groups[old.IDs.ParentGroup] = struct{}{}
 		}
 		for groupID, members := range state.GroupSeries {
-			if containsID(members, id) {
+			if slices.Contains(members, id) {
 				groups[groupID] = struct{}{}
 			}
 		}
@@ -647,11 +634,7 @@ func (e *Engine) refreshSeries(ctx context.Context, state *crawlState, ids map[i
 // refreshGroups re-reads each group with its series, or only its series if
 // listed has the group.
 func (e *Engine) refreshGroups(ctx context.Context, state *crawlState, ids map[int]struct{}, listed map[int]shoko.Group) error {
-	pending := make([]int, 0, len(ids))
-	for id := range ids {
-		pending = append(pending, id)
-	}
-	sort.Ints(pending)
+	pending := sortedKeys(ids)
 	type groupData struct {
 		group  shoko.Group
 		series []shoko.Series
@@ -689,7 +672,7 @@ func (e *Engine) refreshGroups(ctx context.Context, state *crawlState, ids map[i
 				continue
 			}
 			state.Series[series.IDs.ID] = storedSeries(series)
-			if !containsID(members, series.IDs.ID) {
+			if !slices.Contains(members, series.IDs.ID) {
 				members = append(members, series.IDs.ID)
 			}
 		}
@@ -731,33 +714,17 @@ func missingEpisodes(state *crawlState) []int {
 			}
 		}
 	}
-	return sortedSet(missing)
-}
-
-func seriesSetOf(state *crawlState) map[int]struct{} {
-	set := make(map[int]struct{}, len(state.Series))
-	for id := range state.Series {
-		set[id] = struct{}{}
-	}
-	return set
-}
-
-func groupSetOf(state *crawlState) map[int]struct{} {
-	set := make(map[int]struct{}, len(state.Groups))
-	for id := range state.Groups {
-		set[id] = struct{}{}
-	}
-	return set
+	return sortedKeys(missing)
 }
 
 func stateSnapshot(state *crawlState) shoko.Snapshot {
 	return shoko.Snapshot{
-		ManagedFolders: cloneFolders(state.ManagedFolders),
+		ManagedFolders: maps.Clone(state.ManagedFolders),
 		Files:          append([]shoko.File(nil), state.Files...),
-		Series:         cloneSeries(state.Series),
-		Groups:         cloneGroups(state.Groups),
+		Series:         maps.Clone(state.Series),
+		Groups:         maps.Clone(state.Groups),
 		GroupSeries:    cloneGroupSeries(state.GroupSeries),
-		Episodes:       cloneEpisodes(state.Episodes),
+		Episodes:       maps.Clone(state.Episodes),
 	}
 }
 
@@ -768,7 +735,7 @@ func positiveIDs(ids []int) []int {
 			set[id] = struct{}{}
 		}
 	}
-	return sortedSet(set)
+	return sortedKeys(set)
 }
 
 func sortedKeys[T any](values map[int]T) []int {
@@ -795,9 +762,6 @@ func fetchAll[T any](ctx context.Context, limit int, ids []int, get func(context
 	results := make(map[int]fetched[T], len(ids))
 	if len(ids) == 0 {
 		return results, nil
-	}
-	if limit < 1 {
-		limit = 1
 	}
 	var (
 		mu       sync.Mutex
@@ -841,7 +805,6 @@ func fetchAll[T any](ctx context.Context, limit int, ids []int, get func(context
 // Plan returns the VFS plan for a snapshot, as a commit would build it.
 func (e *Engine) Plan(snapshot shoko.Snapshot) (topology.Plan, error) {
 	return topology.Build(snapshot, topology.Policy{
-		Mode:             topology.ModeAniDB,
 		VFSRoot:          e.reconciler.Root(),
 		ManagedFolderMap: e.managedFolderMap,
 	})

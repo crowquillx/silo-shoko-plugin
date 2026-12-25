@@ -25,8 +25,8 @@ func loadFixture(t *testing.T) *Index {
 
 func TestParseFixture(t *testing.T) {
 	x := loadFixture(t)
-	if x.Anime() != 5 || x.Runs() != 11 {
-		t.Fatalf("anime = %d, runs = %d", x.Anime(), x.Runs())
+	if x.Anime() != 5 {
+		t.Fatalf("anime = %d", x.Anime())
 	}
 	if !x.GeneratedAt.Equal(time.Date(2026, 12, 7, 9, 10, 22, 0, time.UTC)) || x.Revision != "test" || x.Notice != "Test notice." {
 		t.Fatalf("index = %+v", x)

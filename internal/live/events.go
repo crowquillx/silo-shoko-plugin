@@ -5,6 +5,7 @@ package live
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -330,14 +331,7 @@ func positive(ids []int) []int {
 
 func appendAll(values []int, more ...int) []int {
 	for _, value := range more {
-		found := false
-		for _, existing := range values {
-			if existing == value {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.Contains(values, value) {
 			values = append(values, value)
 		}
 	}

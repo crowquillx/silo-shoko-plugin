@@ -10,14 +10,12 @@ import (
 
 type refreshLog struct {
 	mu    sync.Mutex
-	keys  []string
 	times []time.Time
 	done  chan string
 }
 
 func (r *refreshLog) refresh(_ context.Context, key string) {
 	r.mu.Lock()
-	r.keys = append(r.keys, key)
 	r.times = append(r.times, time.Now())
 	r.mu.Unlock()
 	r.done <- key

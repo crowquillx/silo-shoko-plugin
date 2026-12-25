@@ -21,7 +21,7 @@ import (
 // be read, or when they would cost more than they save, as on a server where
 // only a few of many groups are in the mapped folders.
 func (e *Engine) refreshListed(ctx context.Context, state *crawlState) ([]int, error) {
-	known := sortedSet(groupSetOf(state))
+	known := sortedKeys(state.Groups)
 	maxPages := len(known) / 10
 	if maxPages == 0 {
 		return known, nil

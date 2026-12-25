@@ -41,20 +41,3 @@ func Parse(path string) Token {
 func (t Token) Valid() bool {
 	return t.GroupID > 0 || t.SeriesID > 0 || t.EpisodeID > 0 || t.FileID > 0
 }
-
-func (t Token) ProviderIDs() map[string]string {
-	ids := make(map[string]string)
-	if t.GroupID > 0 {
-		ids["shoko_group"] = strconv.Itoa(t.GroupID)
-	}
-	if t.SeriesID > 0 {
-		ids["shoko_series"] = strconv.Itoa(t.SeriesID)
-	}
-	if t.EpisodeID > 0 {
-		ids["shoko_episode"] = strconv.Itoa(t.EpisodeID)
-	}
-	if t.FileID > 0 {
-		ids["shoko_file"] = strconv.Itoa(t.FileID)
-	}
-	return ids
-}

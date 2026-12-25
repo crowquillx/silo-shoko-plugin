@@ -370,7 +370,7 @@ func (s *runtimeServer) introDB(apiKey string) *introdb.Client {
 	s.introMu.Lock()
 	defer s.introMu.Unlock()
 	if s.intro == nil || s.intro.APIKey() != strings.TrimSpace(apiKey) {
-		s.intro = introdb.New(s.introBaseURL, apiKey, nil)
+		s.intro = introdb.New(s.introBaseURL, apiKey)
 	}
 	return s.intro
 }

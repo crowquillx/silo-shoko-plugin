@@ -206,7 +206,7 @@ func TestViewAnswersAsShokosWholeDataDoes(t *testing.T) {
 				}
 			}
 			for index := range members {
-				images, want := seasonImageRecords(got[index].Images, 1), seasonImageRecords(members[index].Images, 1)
+				images, want := seasonImageRecords(imageRecords(got[index].Images), 1), seasonImageRecords(imageRecords(members[index].Images), 1)
 				if !proto.Equal(images, want) || len(want.Images) != 4 {
 					t.Errorf("%s: images = %v, want %v", name, images, want)
 				}

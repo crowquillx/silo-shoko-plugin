@@ -10,10 +10,6 @@ func TestParse(t *testing.T) {
 	if !token.Valid() {
 		t.Fatal("token should be valid")
 	}
-	ids := token.ProviderIDs()
-	if ids["shoko_group"] != "12" || ids["shoko_series"] != "7" || ids["shoko_episode"] != "42" || ids["shoko_file"] != "99" {
-		t.Fatalf("ProviderIDs() = %#v", ids)
-	}
 }
 
 func TestParseIgnoresInvalidIDs(t *testing.T) {

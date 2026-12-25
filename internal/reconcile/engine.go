@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -70,7 +72,6 @@ type Config struct {
 	Client           *shoko.Client
 	Reconciler       *vfs.Reconciler
 	ManagedFolderMap map[int]string
-	Concurrency      int
 	// Source identifies what a crawl's result depends on besides the root and
 	// the folder map: the plugin version, the Shoko server and its user. It
 	// does not decide whether a snapshot can be used, only whether it is from
@@ -106,10 +107,6 @@ func New(cfg Config) (*Engine, error) {
 		folderIDs = append(folderIDs, id)
 	}
 	sort.Ints(folderIDs)
-	concurrency := cfg.Concurrency
-	if concurrency < 1 {
-		concurrency = defaultConcurrency
-	}
 	fingerprintData, err := json.Marshal(struct {
 		Root    string         `json:"root"`
 		Mapping map[int]string `json:"mapping"`
@@ -121,10 +118,10 @@ func New(cfg Config) (*Engine, error) {
 	return &Engine{
 		client:           cfg.Client,
 		reconciler:       cfg.Reconciler,
-		managedFolderMap: cloneMap(cfg.ManagedFolderMap),
+		managedFolderMap: maps.Clone(cfg.ManagedFolderMap),
 		folderIDs:        folderIDs,
 		fingerprint:      hex.EncodeToString(digest[:]),
-		concurrency:      concurrency,
+		concurrency:      defaultConcurrency,
 		source:           cfg.Source,
 	}, nil
 }
@@ -181,15 +178,11 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 	}
 	var outcome Outcome
 	err := e.reconciler.WithExclusive(stepCtx, func(locked *vfs.Reconciler) error {
-		if err := locked.EnsureRootLocked(); err != nil {
+		if err := locked.EnsureRoot(); err != nil {
 			return err
 		}
 		state, err := loadState(vfs.CrawlStatePath(locked.Root()))
-		if errors.Is(err, errStaleState) {
-			state = nil
-			err = nil
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errStaleState) {
 			return err
 		}
 		resumed := state != nil && state.Fingerprint == e.fingerprint
@@ -313,13 +306,10 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 			}
 		}
 	})
-	if err != nil {
-		if isBudgetExpiry(stepCtx, ctx, err) {
-			return outcome, nil
-		}
-		return outcome, err
+	if isBudgetExpiry(stepCtx, ctx, err) {
+		return outcome, nil
 	}
-	return outcome, nil
+	return outcome, err
 }
 
 func (e *Engine) newState() *crawlState {
@@ -423,8 +413,8 @@ func (e *Engine) prepareGraph(state *crawlState) {
 			}
 		}
 	}
-	state.SeriesIDs = sortedSet(seriesSet)
-	state.EpisodeIDs = sortedSet(episodeSet)
+	state.SeriesIDs = sortedKeys(seriesSet)
+	state.EpisodeIDs = sortedKeys(episodeSet)
 	if !state.Rechecked {
 		state.SeriesDone = make(map[int]bool, len(state.SeriesIDs))
 		state.EpisodeDone = make(map[int]bool, len(state.EpisodeIDs))
@@ -441,12 +431,7 @@ type seriesFetch struct {
 }
 
 func (e *Engine) fetchSeries(ctx context.Context, state *crawlState) error {
-	pending := make([]int, 0)
-	for _, id := range state.SeriesIDs {
-		if !state.SeriesDone[id] {
-			pending = append(pending, id)
-		}
-	}
+	pending := notDone(state.SeriesIDs, state.SeriesDone)
 	if len(pending) == 0 {
 		e.prepareGroups(state)
 		state.Phase = phaseGroups
@@ -481,10 +466,7 @@ func (e *Engine) fetchSeries(ctx context.Context, state *crawlState) error {
 	if firstErr != nil {
 		return firstErr
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return nil
+	return ctx.Err()
 }
 
 type groupFetch struct {
@@ -509,7 +491,7 @@ func (e *Engine) prepareGroups(state *crawlState) {
 		}
 		groupSet[series.IDs.ParentGroup] = struct{}{}
 	}
-	state.GroupIDs = sortedSet(groupSet)
+	state.GroupIDs = sortedKeys(groupSet)
 	if state.GroupDone == nil {
 		state.GroupDone = make(map[int]bool, len(state.GroupIDs))
 	}
@@ -521,12 +503,7 @@ func (e *Engine) prepareGroups(state *crawlState) {
 }
 
 func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
-	pending := make([]int, 0)
-	for _, id := range state.GroupIDs {
-		if !state.GroupDone[id] {
-			pending = append(pending, id)
-		}
-	}
+	pending := notDone(state.GroupIDs, state.GroupDone)
 	if len(pending) == 0 {
 		for _, id := range state.EpisodeIDs {
 			if _, ok := state.Episodes[id]; ok {
@@ -558,7 +535,7 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 				continue
 			}
 			state.Series[series.IDs.ID] = storedSeries(series)
-			if !containsID(memberIDs, series.IDs.ID) {
+			if !slices.Contains(memberIDs, series.IDs.ID) {
 				memberIDs = append(memberIDs, series.IDs.ID)
 			}
 		}
@@ -568,10 +545,7 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 	if firstErr != nil {
 		return firstErr
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return nil
+	return ctx.Err()
 }
 
 func (e *Engine) fetchGroupBatch(ctx context.Context, ids []int) []groupFetch {
@@ -656,12 +630,7 @@ type episodeFetch struct {
 }
 
 func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
-	pending := make([]int, 0)
-	for _, id := range state.EpisodeIDs {
-		if !state.EpisodeDone[id] {
-			pending = append(pending, id)
-		}
-	}
+	pending := notDone(state.EpisodeIDs, state.EpisodeDone)
 	if len(pending) == 0 {
 		state.Phase = phaseReady
 		return nil
@@ -669,21 +638,13 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 	if len(pending) > e.concurrency {
 		pending = pending[:e.concurrency]
 	}
-	results := make(chan episodeFetch, len(pending))
-	for _, id := range pending {
-		go func(id int) {
-			episode, err := e.client.Episode(ctx, id)
-			if isMissing(err) {
-				results <- episodeFetch{id: id, missing: true}
-				return
-			}
-			results <- episodeFetch{id: id, episode: episode, err: err}
-		}(id)
-	}
-	resultList := make([]episodeFetch, 0, len(pending))
-	for range pending {
-		resultList = append(resultList, <-results)
-	}
+	resultList := lookUp(ctx, e.concurrency, pending, func(id int) (episodeFetch, error) {
+		episode, err := e.client.Episode(ctx, id)
+		if isMissing(err) {
+			return episodeFetch{id: id, missing: true}, nil
+		}
+		return episodeFetch{id: id, episode: episode, err: err}, err
+	})
 	sort.Slice(resultList, func(i, j int) bool { return resultList[i].id < resultList[j].id })
 	var firstErr error
 	for _, item := range resultList {
@@ -700,7 +661,7 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 		}
 		state.Episodes[item.id] = storedEpisode(item.episode)
 		parent := item.episode.IDs.ParentSeries
-		if parent > 0 && !containsID(state.SeriesIDs, parent) {
+		if parent > 0 && !slices.Contains(state.SeriesIDs, parent) {
 			state.SeriesIDs = appendUnique(state.SeriesIDs, parent)
 			state.SeriesDone[parent] = false
 			state.Phase = phaseSeries
@@ -719,16 +680,8 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 // Shoko reported, checks only links that change and syncs themes only in the
 // show and season folders they are in.
 func (e *Engine) commit(ctx context.Context, locked *vfs.Reconciler, state *crawlState, incremental bool) (topology.Plan, vfs.Result, error) {
-	snapshot := shoko.Snapshot{
-		ManagedFolders: cloneFolders(state.ManagedFolders),
-		Files:          append([]shoko.File(nil), state.Files...),
-		Series:         cloneSeries(state.Series),
-		Groups:         cloneGroups(state.Groups),
-		GroupSeries:    cloneGroupSeries(state.GroupSeries),
-		Episodes:       cloneEpisodes(state.Episodes),
-	}
+	snapshot := stateSnapshot(state)
 	plan, err := topology.Build(snapshot, topology.Policy{
-		Mode:             topology.ModeAniDB,
 		VFSRoot:          locked.Root(),
 		ManagedFolderMap: e.managedFolderMap,
 	})
@@ -801,37 +754,23 @@ func isBudgetExpiry(stepCtx, parent context.Context, err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
-func sortedSet(values map[int]struct{}) []int {
-	result := make([]int, 0, len(values))
-	for id := range values {
-		result = append(result, id)
-	}
-	sort.Ints(result)
-	return result
-}
-
 func appendUnique(values []int, value int) []int {
-	for _, existing := range values {
-		if existing == value {
-			return values
-		}
+	if slices.Contains(values, value) {
+		return values
 	}
 	values = append(values, value)
 	sort.Ints(values)
 	return values
 }
-func containsID(values []int, value int) bool {
-	for _, existing := range values {
-		if existing == value {
-			return true
-		}
-	}
-	return false
-}
 
 // fetched counts what a crawl has read, to tell whether it gets on.
 func (s *crawlState) fetched() int {
 	return s.FolderIndex + len(s.Files) + countDone(s.SeriesDone) + countDone(s.GroupDone) + countDone(s.EpisodeDone)
+}
+
+// notDone returns the IDs that are not done yet, in order.
+func notDone(ids []int, done map[int]bool) []int {
+	return slices.DeleteFunc(slices.Clone(ids), func(id int) bool { return done[id] })
 }
 
 func countDone(values map[int]bool) int {
@@ -844,49 +783,10 @@ func countDone(values map[int]bool) int {
 	return count
 }
 
-func cloneMap(values map[int]string) map[int]string {
-	result := make(map[int]string, len(values))
-	for key, value := range values {
-		result[key] = value
-	}
-	return result
-}
-
-func cloneFolders(values map[int]shoko.ManagedFolder) map[int]shoko.ManagedFolder {
-	result := make(map[int]shoko.ManagedFolder, len(values))
-	for key, value := range values {
-		result[key] = value
-	}
-	return result
-}
-
-func cloneSeries(values map[int]shoko.Series) map[int]shoko.Series {
-	result := make(map[int]shoko.Series, len(values))
-	for key, value := range values {
-		result[key] = value
-	}
-	return result
-}
-func cloneGroups(values map[int]shoko.Group) map[int]shoko.Group {
-	result := make(map[int]shoko.Group, len(values))
-	for key, value := range values {
-		result[key] = value
-	}
-	return result
-}
-
 func cloneGroupSeries(values map[int][]int) map[int][]int {
 	result := make(map[int][]int, len(values))
 	for key, value := range values {
 		result[key] = append([]int(nil), value...)
-	}
-	return result
-}
-
-func cloneEpisodes(values map[int]shoko.Episode) map[int]shoko.Episode {
-	result := make(map[int]shoko.Episode, len(values))
-	for key, value := range values {
-		result[key] = value
 	}
 	return result
 }

@@ -59,9 +59,9 @@ func (f *themeFixture) sync(pairs ...topology.ThemePair) ThemeResult {
 	err := f.reconciler.WithExclusive(context.Background(), func(locked *Reconciler) error {
 		var err error
 		if pairs == nil {
-			result, err = locked.SyncThemesLocked(context.Background(), nil)
+			result, err = locked.SyncThemesLockedIn(context.Background(), nil, nil)
 		} else {
-			result, err = locked.SyncThemesLocked(context.Background(), &pairs)
+			result, err = locked.SyncThemesLockedIn(context.Background(), &pairs, nil)
 		}
 		return err
 	})
@@ -232,13 +232,7 @@ func TestRemovedPairCleansUpOnlyItsOwnCopies(t *testing.T) {
 	write(t, written, "downloaded")
 	f.sync()
 
-	empty := []topology.ThemePair{}
-	if err := f.reconciler.WithExclusive(context.Background(), func(locked *Reconciler) error {
-		_, err := locked.SyncThemesLocked(context.Background(), &empty)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	f.sync([]topology.ThemePair{}...) // non-nil, so it replaces the saved pairs
 	if _, err := os.Lstat(filepath.Join(f.vfsShow, "theme.mp3")); !os.IsNotExist(err) {
 		t.Fatal("this plugin's copy was left behind")
 	}

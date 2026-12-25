@@ -111,17 +111,14 @@ type flight struct {
 // New returns a client for baseURL, or DefaultBaseURL when it is empty. An
 // empty apiKey looks markers up anonymously, which TheIntroDB allows with a
 // smaller daily budget.
-func New(baseURL, apiKey string, httpClient *http.Client) *Client {
+func New(baseURL, apiKey string) *Client {
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = DefaultBaseURL
-	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: requestTimeout}
 	}
 	return &Client{
 		baseURL:  strings.TrimRight(baseURL, "/"),
 		apiKey:   strings.TrimSpace(apiKey),
-		http:     httpClient,
+		http:     &http.Client{Timeout: requestTimeout},
 		now:      time.Now,
 		cache:    make(map[string]cacheEntry),
 		inFlight: make(map[string]*flight),

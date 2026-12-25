@@ -106,11 +106,11 @@ func written(t *testing.T, root string) string {
 
 func snapshotJSON(t *testing.T, engine *Engine) string {
 	t.Helper()
-	snapshot, err := engine.SnapshotData(context.Background())
+	view, err := engine.View()
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.MarshalIndent(snapshot, "", " ")
+	data, err := json.MarshalIndent(view.Snapshot, "", " ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,10 +204,7 @@ func TestSweepComparesListsAsStored(t *testing.T) {
 			if err := os.WriteFile(path, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			restarted, err := New(Config{Client: engine.client, Reconciler: engine.reconciler, ManagedFolderMap: engine.managedFolderMap})
-			if err != nil {
-				t.Fatal(err)
-			}
+			restarted := restartedEngine(t, engine)
 			sweep(restarted, "after an update from 0.9.2", true)
 			if info, err := os.Stat(path); err != nil || info.Size() > stored.Size()+100 {
 				t.Fatalf("the snapshot has %d bytes, %v, want about %d", info.Size(), err, stored.Size())
@@ -246,10 +243,7 @@ func TestSweepWithNothingToFindDatesTheSnapshot(t *testing.T) {
 	if !old.CommittedAt.Equal(hourAgo) {
 		t.Fatal("the sweep changed a view that others may be reading")
 	}
-	restarted, err := New(Config{Client: engine.client, Reconciler: engine.reconciler, ManagedFolderMap: engine.managedFolderMap})
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := restartedEngine(t, engine)
 	for name, engine := range map[string]*Engine{"the engine": engine, "a restarted one": restarted} {
 		if info, err := engine.Snapshot(ctx); err != nil || !info.Exists || time.Since(info.CommittedAt) > 5*time.Minute {
 			t.Fatalf("%s has the snapshot %+v, %v, want one dated now", name, info, err)
@@ -489,11 +483,11 @@ func TestSweepFindsASeasonThatOneListMisses(t *testing.T) {
 			if _, err := engine.Sweep(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			snapshot, err := engine.SnapshotData(context.Background())
+			view, err := engine.View()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := fmt.Sprint(snapshot.GroupSeries[1]); got != "[101 104 102 103]" {
+			if got := fmt.Sprint(view.Snapshot.GroupSeries[1]); got != "[101 104 102 103]" {
 				t.Fatalf("seasons = %s", got)
 			}
 		})
@@ -587,9 +581,12 @@ func TestSweepAlongsideApply(t *testing.T) {
 		if !strings.Contains(links, "[Shoko File=11]") || strings.Contains(links, "Renamed (2020)/") != alsoSweepable {
 			t.Fatalf("links after a sweep and an update at once =\n%s", links)
 		}
-		snapshot, err := engine.SnapshotData(context.Background())
-		if err != nil || len(snapshot.Files) != 47 {
-			t.Fatalf("snapshot has %d files, %v", len(snapshot.Files), err)
+		view, err := engine.View()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(view.Snapshot.Files) != 47 {
+			t.Fatalf("snapshot has %d files", len(view.Snapshot.Files))
 		}
 	}
 }
@@ -733,10 +730,7 @@ func TestSweepWithNothingNewRepairsTheThemeFile(t *testing.T) {
 	for name, breakIt := range damage {
 		for _, restart := range []bool{false, true} {
 			if restart {
-				var err error
-				if engine, err = New(Config{Client: engine.client, Reconciler: engine.reconciler, ManagedFolderMap: engine.managedFolderMap}); err != nil {
-					t.Fatal(err)
-				}
+				engine = restartedEngine(t, engine)
 			}
 			if err := breakIt(); err != nil {
 				t.Fatal(err)
@@ -775,10 +769,7 @@ func TestSweepWithNothingNewReportsABadJournal(t *testing.T) {
 func TestFirstSweepOfAProcessCommits(t *testing.T) {
 	fake := listedLibrary(6)
 	engine, root := crawled(t, fake)
-	restarted, err := New(Config{Client: engine.client, Reconciler: engine.reconciler, ManagedFolderMap: engine.managedFolderMap})
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := restartedEngine(t, engine)
 	for sweep, commits := range []bool{true, false, false} {
 		before := written(t, root)
 		if _, err := restarted.Sweep(context.Background()); err != nil {

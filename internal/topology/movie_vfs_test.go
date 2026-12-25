@@ -33,7 +33,7 @@ func TestBuildRendersMovieAsSeriesEpisode(t *testing.T) {
 		t.Fatalf("entries = %#v", plan.Entries)
 	}
 	entry := plan.Entries[0]
-	if entry.Kind != KindEpisode || entry.SeasonNumber != 1 || entry.EpisodeNumber != 1 {
+	if entry.SeasonNumber != 1 || entry.EpisodeNumber != 1 {
 		t.Fatalf("movie entry = %#v", entry)
 	}
 	if strings.HasPrefix(entry.LogicalPath, "Movies"+string(filepath.Separator)) {

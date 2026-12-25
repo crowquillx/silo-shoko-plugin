@@ -409,7 +409,7 @@ func (l *library) themePairs() []topology.ThemePair {
 
 func (l *library) syncThemes(ctx context.Context, pairs []topology.ThemePair) (result ThemeResult, err error) {
 	err = l.reconciler.WithExclusive(context.Background(), func(locked *Reconciler) error {
-		result, err = locked.SyncThemesLocked(ctx, &pairs)
+		result, err = locked.SyncThemesLockedIn(ctx, &pairs, nil)
 		return err
 	})
 	return result, err

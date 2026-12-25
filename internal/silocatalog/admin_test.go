@@ -58,7 +58,7 @@ func TestAdminFindsAndRefreshesAShow(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	admin := NewAdmin(AdminConfig{BaseURL: server.URL + "/", APIKey: "sa_admin"}, nil)
+	admin := NewAdmin(AdminConfig{BaseURL: server.URL + "/", APIKey: "sa_admin"})
 	ctx := context.Background()
 
 	libraries, err := admin.Libraries(ctx)
@@ -82,7 +82,7 @@ func TestAdminFindsAndRefreshesAShow(t *testing.T) {
 		t.Fatalf("refreshed = %v", refreshed)
 	}
 
-	_, err = NewAdmin(AdminConfig{BaseURL: server.URL, APIKey: "wrong"}, nil).Libraries(ctx)
+	_, err = NewAdmin(AdminConfig{BaseURL: server.URL, APIKey: "wrong"}).Libraries(ctx)
 	var siloErr *Error
 	if !errors.As(err, &siloErr) || siloErr.Kind != InvalidCredential {
 		t.Fatalf("Libraries with a wrong key = %v", err)
@@ -136,7 +136,7 @@ func TestAdminReleasesEpisodeIDs(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	admin := NewAdmin(AdminConfig{BaseURL: server.URL, APIKey: "sa_admin"}, nil)
+	admin := NewAdmin(AdminConfig{BaseURL: server.URL, APIKey: "sa_admin"})
 	ctx := context.Background()
 
 	released, found, err := admin.ReleaseEpisodeIDs(ctx, "old-show")
@@ -182,7 +182,7 @@ func TestCatalogProfilePrefersThePrimaryProfile(t *testing.T) {
 				_, _ = w.Write([]byte(tc.profiles))
 			}))
 			defer server.Close()
-			admin := NewAdmin(AdminConfig{BaseURL: server.URL, APIKey: "sa_admin"}, nil)
+			admin := NewAdmin(AdminConfig{BaseURL: server.URL, APIKey: "sa_admin"})
 			got, err := admin.catalogProfile(context.Background())
 			if err != nil || got != tc.want {
 				t.Fatalf("catalogProfile = %q, %v; want %q", got, err, tc.want)

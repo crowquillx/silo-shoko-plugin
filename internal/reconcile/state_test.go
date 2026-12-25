@@ -144,7 +144,7 @@ func variedState(rng *rand.Rand, fingerprint string) *crawlState {
 
 func planOf(t *testing.T, state *crawlState) topology.Plan {
 	t.Helper()
-	plan, err := topology.Build(stateSnapshot(state), topology.Policy{Mode: topology.ModeAniDB, VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/a", 2: "/media/b"}})
+	plan, err := topology.Build(stateSnapshot(state), topology.Policy{VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/a", 2: "/media/b"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,11 +357,11 @@ func TestSweepComparesFilesAsStored(t *testing.T) {
 	if got := reads(); got != before+1 {
 		t.Fatalf("a sweep after a new TMDB link read the series %d times, want 1", got-before)
 	}
-	snapshot, err := engine.SnapshotData(ctx)
+	view, err := engine.View()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := snapshot.Episodes[42].IDs.TMDB.Episode; len(got) != 1 || got[0] != 77 {
+	if got := view.Snapshot.Episodes[42].IDs.TMDB.Episode; len(got) != 1 || got[0] != 77 {
 		t.Fatalf("the snapshot has TMDB episodes %v, want 77", got)
 	}
 	fake.update(func() { fake.updated = "2026-12-24T01:02:03.4567Z" })
@@ -521,10 +521,7 @@ func TestCrawlResumesInANewProcess(t *testing.T) {
 		if attempt == 200 {
 			t.Fatal("the crawl never finished")
 		}
-		next, err := New(Config{Client: engine.client, Reconciler: engine.reconciler, ManagedFolderMap: engine.managedFolderMap})
-		if err != nil {
-			t.Fatal(err)
-		}
+		next := restartedEngine(t, engine)
 		var ctx context.Context
 		ctx, stop = context.WithCancel(context.Background())
 		fake.update(func() { left = 5 + attempt })

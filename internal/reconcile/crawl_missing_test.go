@@ -4,12 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 	"github.com/crowquillx/silo-shoko-plugin/internal/vfs"
 )
 
@@ -28,7 +25,7 @@ func TestStepLeavesOutWhatShokoNoLongerHas(t *testing.T) {
 			{"/Series/2", 2}, {"/Series/2/Episode", 2}, {"/Group/2", 3}, {"/Group/2/Series", 3}, {"/Episode/102", 2},
 		} {
 			t.Run(fmt.Sprintf("%d%s", status, strings.ReplaceAll(tt.path, "/", " ")), func(t *testing.T) {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				engine, _ := newEngineFor(t, func(w http.ResponseWriter, r *http.Request) {
 					path := strings.TrimPrefix(r.URL.Path, "/api/v3")
 					if path == tt.path {
 						http.Error(w, message, status)
@@ -59,21 +56,7 @@ func TestStepLeavesOutWhatShokoNoLongerHas(t *testing.T) {
 						fmt.Sscanf(path, "/Group/%d", &id)
 						fmt.Fprintf(w, `{"ids":{"id":%d},"name":"S%d"}`, id, id)
 					}
-				}))
-				defer server.Close()
-				client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				source := t.TempDir()
-				reconciler, err := vfs.NewReconciler(vfs.Config{Root: filepath.Join(t.TempDir(), "vfs"), AllowedSourceRoots: []string{source}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				engine, err := New(Config{Client: client, Reconciler: reconciler, ManagedFolderMap: map[int]string{1: source}})
-				if err != nil {
-					t.Fatal(err)
-				}
+				})
 				outcome, err := engine.Step(context.Background(), 0)
 				if err != nil {
 					t.Fatal(err)
