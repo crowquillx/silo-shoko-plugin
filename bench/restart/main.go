@@ -40,7 +40,7 @@ type bench struct {
 	fake              *fakeShoko
 	url, root, source string
 	binary            string
-	log               *os.File
+	log, lock         *os.File
 }
 
 func check(err error) {
@@ -148,7 +148,13 @@ func (b *bench) watch(name string, hubs int64, processes ...*process) {
 		writtenBefore += written(p.pid)
 	}
 	started := time.Now()
+	locked := false
 	for b.fake.hubs.Load() < hubs {
+		// The plugin waits 30 seconds before it connects, so the lock other
+		// timed runs share is only taken for the end of that.
+		if b.lock != nil && !locked && time.Since(started) > 24*time.Second {
+			locked = syscall.Flock(int(b.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
+		}
 		if time.Since(started) > 90*time.Second {
 			log.Fatalf("%s: never connected", name)
 		}
@@ -166,6 +172,10 @@ func (b *bench) watch(name string, hubs int64, processes ...*process) {
 			last, requests, used = time.Now(), now, total
 		}
 	}
+	if locked {
+		name += " (locked)"
+		check(syscall.Flock(int(b.lock.Fd()), syscall.LOCK_UN))
+	}
 	peak, total, wrote := 0, time.Duration(0), 0
 	for _, p := range processes {
 		peak = max(peak, procStatus(p.pid, "VmHWM"))
@@ -176,7 +186,7 @@ func (b *bench) watch(name string, hubs int64, processes ...*process) {
 	hub := b.fake.routes["/signalr/aggregate"] + b.fake.routes["/signalr/aggregate/negotiate"]
 	posters := b.fake.routes["/api/plugin/season-posters/show-posters"]
 	b.fake.mu.Unlock()
-	fmt.Printf("%-34s requests %5d  wall %7.2fs  CPU %6.2fs  peak RSS %4d MiB  written %6.1f MB\n", name,
+	fmt.Printf("%-42s requests %5d  wall %7.2fs  CPU %6.2fs  peak RSS %4d MiB  written %6.1f MB\n", name,
 		int(requests)-hub-posters, last.Sub(connected).Seconds(), (total - cpuBefore).Seconds(), peak/1024, float64(wrote-writtenBefore)/1e6)
 }
 
@@ -188,6 +198,7 @@ func main() {
 	size := flag.String("size", "typical", "small, typical or huge")
 	latency := flag.Duration("latency", 0, "added to every response")
 	scenario := flag.String("scenario", "", "restart, setting, server, configure, configure-crawl, crash, crash-crawl, two or old-crawl")
+	lock := flag.String("lock", "", "lock file to hold while measuring")
 	age := flag.Duration("age", 11*time.Minute, "how old the last commit is")
 	flag.Parse()
 	var err error
@@ -200,6 +211,10 @@ func main() {
 	b.root = filepath.Join(*dir, "vfs")
 	b.log, err = os.Create(filepath.Join(*dir, "plugin.log"))
 	check(err)
+	if *lock != "" {
+		b.lock, err = os.Open(*lock)
+		check(err)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	check(err)
 	b.url = "http://" + listener.Addr().String()

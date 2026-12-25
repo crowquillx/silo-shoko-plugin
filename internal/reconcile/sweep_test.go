@@ -167,3 +167,36 @@ func TestCrawlReadsEveryPageOfACappedFileList(t *testing.T) {
 		t.Fatalf("sweep of capped pages = %d changed, %v", changedLinks(outcome), err)
 	}
 }
+
+// What a sweep does not find, and a full crawl then repairs: an episode that
+// AniDB renumbered while its files stayed the same, and a link that something
+// other than the plugin removed.
+func TestSweepLeavesEpisodesAndLostLinksToACrawl(t *testing.T) {
+	fake := &fakeShoko{
+		files:       map[int]fakeFile{9: {path: "a.mkv", series: 7, episode: 42}, 10: {path: "b.mkv", series: 7, episode: 43}},
+		seriesGroup: map[int]int{7: 3},
+		episodes:    map[int][2]int{42: {7, 1}, 43: {7, 2}},
+	}
+	engine, outputRoot := newSweepEngine(t, fake)
+	ctx := context.Background()
+	if _, err := engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	before := vfsLinks(t, outputRoot)
+	if err := os.Remove(filepath.Join(outputRoot, before[1])); err != nil {
+		t.Fatal(err)
+	}
+	fake.update(func() { fake.episodes[42] = [2]int{7, 5} })
+	if outcome, err := engine.Sweep(ctx); err != nil || changedLinks(outcome) != 0 {
+		t.Fatalf("sweep = %d changed, %v", changedLinks(outcome), err)
+	}
+	if got := vfsLinks(t, outputRoot); len(got) != 1 || got[0] != before[0] {
+		t.Fatalf("links after a sweep = %v", got)
+	}
+	if _, err := engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := vfsLinks(t, outputRoot); len(got) != 2 || !strings.Contains(got[1], "S01E05") {
+		t.Fatalf("links after a crawl = %v", got)
+	}
+}
