@@ -366,14 +366,16 @@ func (c *Client) ManagedFolders(ctx context.Context) ([]ManagedFolder, error) {
 // withFolderRoute calls fn with the server's folder route. The route that worked
 // last is tried first and the other is tried on a 404, so no version check is
 // needed and upgrading Shoko from stable to daily needs no reconfiguration.
+// When both answer 404, the error is the one about the folder, if any, rather
+// than the one about a route the server does not serve.
 func (c *Client) withFolderRoute(fn func(route string) error) error {
 	routes := []string{managedFolderRoute, importFolderRoute}
 	if c.currentFolderRoute() == importFolderRoute {
 		routes = []string{importFolderRoute, managedFolderRoute}
 	}
-	var err error
+	var notFound error
 	for _, route := range routes {
-		err = fn(route)
+		err := fn(route)
 		if err == nil {
 			c.setFolderRoute(route)
 			return nil
@@ -382,8 +384,11 @@ func (c *Client) withFolderRoute(fn func(route string) error) error {
 		if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusNotFound {
 			return err
 		}
+		if notFound == nil || IsRouteMissing(notFound) {
+			notFound = err
+		}
 	}
-	return err
+	return notFound
 }
 
 func (c *Client) currentFolderRoute() string {

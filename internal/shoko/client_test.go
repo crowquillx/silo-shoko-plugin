@@ -526,3 +526,22 @@ func TestImageReportsShokosMessage(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestFolderRouteKeepsTheMessageAboutAMissingFolder(t *testing.T) {
+	for _, served := range []string{managedFolderRoute, importFolderRoute} {
+		client := testClient(t, "key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/v3"+served+"/") {
+				http.Error(w, "No Folder entry for the given folderID", http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		for _, last := range []string{managedFolderRoute, importFolderRoute} {
+			client.setFolderRoute(last)
+			_, err := client.FilesForManagedFolder(context.Background(), 3)
+			if !IsNotFound(err) || !strings.Contains(err.Error(), "No Folder entry") {
+				t.Errorf("%s served, %s tried first: err = %v", served, last, err)
+			}
+		}
+	}
+}
