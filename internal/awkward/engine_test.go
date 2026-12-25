@@ -138,7 +138,7 @@ func TestEngineShapes(t *testing.T) {
 	if err := os.Mkdir(media, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	o := shape{files: number("FILES", 10000), series: number("SERIES", 800), groups: number("GROUPS", 600), unresolved: number("UNREAD", 0), undated: os.Getenv("UNDATED") != ""}
+	o := shape{files: number("FILES", 10000), series: number("SERIES", 800), groups: number("GROUPS_N", 600), unresolved: number("UNREAD", 0), undated: os.Getenv("UNDATED") != ""}
 	s := library(o)
 	hidden := map[int]bool{}
 	for id := range s.Episodes {
