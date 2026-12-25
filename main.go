@@ -678,7 +678,7 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 	}
 	seasons := make(map[int]struct{})
 	for _, episode := range episodes {
-		season, _ := topology.EpisodeNumbers(episode)
+		season, _ := topology.EpisodeNumbers(episode.Stored())
 		seasons[season] = struct{}{}
 	}
 	numbers := make([]int, 0, len(seasons))
@@ -705,7 +705,7 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 		}
 		if number > 0 {
 			record.Overview = sanitizeDescription(series.Description)
-			record.AirDate = seriesAirDate(series)
+			record.AirDate = seriesAirDate(series.Stored())
 		}
 		response.Seasons = append(response.Seasons, record)
 	}
@@ -728,7 +728,7 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 		// A numbered season is one series, so only that series is read. Season
 		// zero holds the specials of every series.
 		if season := int(req.GetSeasonNumber()); season != 0 {
-			members = slices.DeleteFunc(members, func(series shoko.Series) bool {
+			members = slices.DeleteFunc(members, func(series shoko.StoredSeries) bool {
 				return layout.SeasonNumber(series.IDs.ID) != season
 			})
 		}
@@ -739,7 +739,7 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 		response := &pluginv1.GetEpisodesResponse{Episodes: make([]*pluginv1.EpisodeRecord, 0)}
 		for _, series := range layout.OrderedMembers {
 			for _, episode := range episodesBySeries[series.IDs.ID] {
-				season, number := layout.Position(series, episode)
+				season, number := layout.Position(series, episode.Stored())
 				if int(req.GetSeasonNumber()) != season {
 					continue
 				}
@@ -761,7 +761,7 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 	}
 	response := &pluginv1.GetEpisodesResponse{Episodes: make([]*pluginv1.EpisodeRecord, 0)}
 	for _, episode := range episodes {
-		season, number := topology.EpisodeNumbers(episode)
+		season, number := topology.EpisodeNumbers(episode.Stored())
 		if int(req.GetSeasonNumber()) != season {
 			continue
 		}
@@ -836,7 +836,7 @@ func (s *runtimeServer) seasonImages(ctx context.Context, client *shoko.Client, 
 		if err != nil {
 			return nil, err
 		}
-		records := withShowPoster(seasonImageRecords(group.Images, season), s.specialsPoster(ctx, client, groupID), language)
+		records := withShowPoster(seasonImageRecords(group.Images.Stored(), season), s.specialsPoster(ctx, client, groupID), language)
 		for _, record := range records.GetImages() {
 			if record.SeasonNumber == nil {
 				number := int32(season)
@@ -860,20 +860,17 @@ func (s *runtimeServer) seasonImages(ctx context.Context, client *shoko.Client, 
 		if err != nil {
 			return nil, err
 		}
-		return seasonImageRecords(series.Images, season), nil
+		return seasonImageRecords(series.Images.Stored(), season), nil
 	}
 	return &pluginv1.GetImagesResponse{}, nil
 }
 
 // seasonImageRecords is imageRecords limited to the kinds Silo keeps for a
 // season, with every record marked as that season's.
-func seasonImageRecords(images shoko.Images, season int) *pluginv1.GetImagesResponse {
+func seasonImageRecords(images shoko.StoredImages, season int) *pluginv1.GetImagesResponse {
 	number := int32(season)
 	response := &pluginv1.GetImagesResponse{}
-	for _, record := range imageRecords(images).GetImages() {
-		if record.GetKind() != "poster" && record.GetKind() != "backdrop" {
-			continue
-		}
+	for _, record := range imageRecords(shoko.Images{Posters: images.Posters, Backdrops: images.Backdrops}).GetImages() {
 		record.SeasonNumber = &number
 		response.Images = append(response.Images, record)
 	}
@@ -1605,10 +1602,14 @@ func yearFromMembers(ctx context.Context, client *shoko.Client, group shoko.Grou
 // be ahead of the VFS for a moment after a series joins or leaves the group,
 // and would file metadata under the wrong season. Each series' data is still
 // Shoko's current data. A group the VFS does not have yet is in Shoko's order.
-func (s *runtimeServer) seasonMembers(ctx context.Context, client *shoko.Client, groupID int) ([]shoko.Series, error) {
-	members, err := client.GroupSeries(ctx, groupID)
+func (s *runtimeServer) seasonMembers(ctx context.Context, client *shoko.Client, groupID int) ([]shoko.StoredSeries, error) {
+	listed, err := client.GroupSeries(ctx, groupID)
 	if err != nil {
 		return nil, err
+	}
+	members := make([]shoko.StoredSeries, 0, len(listed))
+	for _, series := range listed {
+		members = append(members, series.Stored())
 	}
 	s.mu.RLock()
 	engine, current := s.engine, s.client == client
@@ -1626,12 +1627,12 @@ func (s *runtimeServer) seasonMembers(ctx context.Context, client *shoko.Client,
 // inBuiltOrder returns the series of built, in that order, each with its data
 // from current when it is still there. A series only in current has no links
 // in the VFS yet, so it has no season to describe.
-func inBuiltOrder(current, built []shoko.Series) []shoko.Series {
-	byID := make(map[int]shoko.Series, len(current))
+func inBuiltOrder(current, built []shoko.StoredSeries) []shoko.StoredSeries {
+	byID := make(map[int]shoko.StoredSeries, len(current))
 	for _, series := range current {
 		byID[series.IDs.ID] = series
 	}
-	ordered := make([]shoko.Series, 0, len(built))
+	ordered := make([]shoko.StoredSeries, 0, len(built))
 	for _, series := range built {
 		if fresh, ok := byID[series.IDs.ID]; ok {
 			series = fresh
@@ -1644,7 +1645,7 @@ func inBuiltOrder(current, built []shoko.Series) []shoko.Series {
 // groupEpisodes lists the episodes of every member, a few series at a time.
 // Results are taken in member order, so when several series fail the error is
 // always the first member's, and the requests still running are stopped.
-func groupEpisodes(ctx context.Context, list func(context.Context, int) ([]shoko.Episode, error), members []shoko.Series) (map[int][]shoko.Episode, error) {
+func groupEpisodes(ctx context.Context, list func(context.Context, int) ([]shoko.Episode, error), members []shoko.StoredSeries) (map[int][]shoko.Episode, error) {
 	type result struct {
 		episodes []shoko.Episode
 		err      error
@@ -1688,7 +1689,7 @@ func groupEpisodes(ctx context.Context, list func(context.Context, int) ([]shoko
 // poster chosen with the Season Posters Shoko plugin, or "" to use the group's.
 // A season has its series' name, without the part that repeats the group's
 // name when shortTitles is set.
-func groupSeasons(group shoko.Group, members []shoko.Series, episodesBySeries map[int][]shoko.Episode, specialsPoster string, shortTitles bool) *pluginv1.GetSeasonsResponse {
+func groupSeasons(group shoko.Group, members []shoko.StoredSeries, episodesBySeries map[int][]shoko.Episode, specialsPoster string, shortTitles bool) *pluginv1.GetSeasonsResponse {
 	layout := topology.NewGroupLayout(members)
 	titles := make(map[int]string, len(layout.OrderedMembers))
 	if shortTitles {
@@ -1705,7 +1706,7 @@ func groupSeasons(group shoko.Group, members []shoko.Series, episodesBySeries ma
 		if series.IDs.AniDB > 0 {
 			ids["anidb"] = strconv.Itoa(series.IDs.AniDB)
 		}
-		poster := selectedPosterPath(series.Images)
+		poster := selectedPath(series.Images.Posters)
 		if poster == "" {
 			poster = groupPoster
 		}
@@ -1715,7 +1716,7 @@ func groupSeasons(group shoko.Group, members []shoko.Series, episodesBySeries ma
 			Overview:     sanitizeDescription(series.Description),
 			AirDate:      seriesAirDate(series),
 			PosterPath:   poster,
-			BackdropPath: selectedBackdropPath(series.Images),
+			BackdropPath: selectedPath(series.Images.Backdrops),
 			ProviderId:   fmt.Sprintf("series:%d:season:%d", series.IDs.ID, season),
 			ProviderIds:  stringStruct(ids),
 		})
@@ -1724,7 +1725,7 @@ func groupSeasons(group shoko.Group, members []shoko.Series, episodesBySeries ma
 	// listed when the group has specials.
 	for _, series := range layout.OrderedMembers {
 		for _, episode := range episodesBySeries[series.IDs.ID] {
-			if season, _ := layout.Position(series, episode); season == 0 {
+			if season, _ := layout.Position(series, episode.Stored()); season == 0 {
 				response.Seasons = append(response.Seasons, &pluginv1.SeasonRecord{
 					SeasonNumber: 0,
 					Title:        "Specials",
@@ -1791,15 +1792,16 @@ func selectImage(images []shoko.Image) *shoko.Image {
 }
 
 func selectedPosterPath(images shoko.Images) string {
-	if poster := selectImage(images.Posters); poster != nil {
-		return imagePath(*poster)
-	}
-	return ""
+	return selectedPath(images.Posters)
 }
 
 func selectedBackdropPath(images shoko.Images) string {
-	if backdrop := selectImage(images.Backdrops); backdrop != nil {
-		return imagePath(*backdrop)
+	return selectedPath(images.Backdrops)
+}
+
+func selectedPath(images []shoko.Image) string {
+	if image := selectImage(images); image != nil {
+		return imagePath(*image)
 	}
 	return ""
 }

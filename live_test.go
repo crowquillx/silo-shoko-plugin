@@ -465,15 +465,15 @@ func TestLiveUpdatesRetryChangesThatCouldNotBeApplied(t *testing.T) {
 }
 
 func TestInBuiltOrderKeepsTheSeasonsTheVFSHas(t *testing.T) {
-	series := func(id int, name string) shoko.Series {
-		return shoko.Series{IDs: shoko.IDs{ID: id}, Name: name}
+	series := func(id int, name string) shoko.StoredSeries {
+		return shoko.StoredSeries{IDs: shoko.IDs{ID: id}, Name: name}
 	}
 	// Shoko already lists a new first season and no longer has series 8; the
 	// VFS was built with 7 then 8.
-	current := []shoko.Series{series(6, "new"), series(7, "seven now")}
-	built := []shoko.Series{series(7, "seven then"), series(8, "eight then")}
+	current := []shoko.StoredSeries{series(6, "new"), series(7, "seven now")}
+	built := []shoko.StoredSeries{series(7, "seven then"), series(8, "eight then")}
 	got := inBuiltOrder(current, built)
-	want := []shoko.Series{series(7, "seven now"), series(8, "eight then")}
+	want := []shoko.StoredSeries{series(7, "seven now"), series(8, "eight then")}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("inBuiltOrder = %#v, want %#v", got, want)
 	}

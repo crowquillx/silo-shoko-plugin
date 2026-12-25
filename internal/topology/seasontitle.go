@@ -25,7 +25,7 @@ import (
 // Shoko gives several seasons the same name when it has no title for them in
 // its language and falls back to the show's. Those are first told apart with
 // the part of their AniDB main title that the first of them does not have.
-func SeasonTitles(show string, mainSeriesID int, members []shoko.Series) []string {
+func SeasonTitles(show string, mainSeriesID int, members []shoko.StoredSeries) []string {
 	show = strings.TrimSpace(show)
 	names := distinctSeasonNames(mainSeriesID, members)
 	matches := func(name string, stem string) bool {
@@ -64,7 +64,7 @@ func SeasonTitles(show string, mainSeriesID int, members []shoko.Series) []strin
 // Kessen Hen" stays apart from it. The first is the group's main series or the
 // one that aired first. The rest is in AniDB's romanisation, since a series
 // with a title in Shoko's language would not have the show's name.
-func distinctSeasonNames(mainSeriesID int, members []shoko.Series) []string {
+func distinctSeasonNames(mainSeriesID int, members []shoko.StoredSeries) []string {
 	names := make([]string, len(members))
 	sameName := make(map[string][]int)
 	for index, series := range members {
@@ -102,21 +102,19 @@ func distinctSeasonNames(mainSeriesID int, members []shoko.Series) []string {
 	return names
 }
 
-func airedBefore(a, b shoko.Series) bool {
+func airedBefore(a, b shoko.StoredSeries) bool {
 	if a.AniDB == nil || a.AniDB.AirDate == "" {
 		return false
 	}
 	return b.AniDB == nil || b.AniDB.AirDate == "" || a.AniDB.AirDate < b.AniDB.AirDate
 }
 
-func mainTitle(series shoko.Series) string {
+func mainTitle(series shoko.StoredSeries) string {
 	if series.AniDB == nil {
 		return ""
 	}
-	for _, title := range series.AniDB.Titles {
-		if strings.EqualFold(title.Type, "main") {
-			return strings.TrimSpace(title.Name)
-		}
+	if titles := series.AniDB.MainTitles; len(titles) > 0 {
+		return strings.TrimSpace(titles[0].Name)
 	}
 	return strings.TrimSpace(series.AniDB.Title)
 }

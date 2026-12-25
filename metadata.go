@@ -148,7 +148,7 @@ func endDate(value string) string {
 	return ""
 }
 
-func seriesAirDate(series shoko.Series) string {
+func seriesAirDate(series shoko.StoredSeries) string {
 	if series.AniDB == nil {
 		return ""
 	}

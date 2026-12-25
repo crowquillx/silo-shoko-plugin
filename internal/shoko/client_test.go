@@ -524,7 +524,7 @@ func TestFileLinkedOnlyToOtherSources(t *testing.T) {
 			if got := MetadataSources(file.MetadataCrossReferences); !reflect.DeepEqual(got, tt.sources) {
 				t.Errorf("MetadataSources = %v, want %v", got, tt.sources)
 			}
-			if got := file.LinkedOnlyElsewhere(); got != tt.only {
+			if got := file.Stored().LinkedOnlyElsewhere(); got != tt.only {
 				t.Errorf("LinkedOnlyElsewhere = %v, want %v", got, tt.only)
 			}
 		})

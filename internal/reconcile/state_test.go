@@ -56,18 +56,38 @@ func fill(value reflect.Value, rng *rand.Rand) {
 
 func pick[T any](rng *rand.Rand, values ...T) T { return values[rng.Intn(len(values))] }
 
+// wholeState is a crawl state as versions up to 0.9.2 stored it, with
+// everything Shoko sent.
+type wholeState struct {
+	*crawlState
+	Files    []shoko.File          `json:"files"`
+	Series   map[int]shoko.Series  `json:"series"`
+	Groups   map[int]shoko.Group   `json:"groups"`
+	Episodes map[int]shoko.Episode `json:"episodes"`
+}
+
+func (s wholeState) write(t *testing.T, path string) {
+	t.Helper()
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // variedState is a finished crawl of whole Shoko records, with the odd shapes
 // the planner handles: missing links, groups, metadata and episodes, several
 // locations, variations and files no AniDB entry is linked to.
-func variedState(rng *rand.Rand, fingerprint string) *crawlState {
+func variedState(rng *rand.Rand, fingerprint string) wholeState {
 	const series, perSeries, files = 12, 8, 60
-	state := &crawlState{
+	state := wholeState{crawlState: &crawlState{
 		Version: stateVersion, Fingerprint: fingerprint, Phase: phaseReady, FolderIDs: []int{1, 2},
 		ManagedFolders: map[int]shoko.ManagedFolder{1: {ID: 1, Name: "a", Path: "/a"}, 2: {ID: 2, Name: "b", Path: "/b"}},
 		NextFilePage:   map[int]int{1: 0, 2: 0}, FolderFiles: map[int]int{1: files},
-		SeriesDone: map[int]bool{}, Series: map[int]shoko.Series{}, GroupDone: map[int]bool{}, Groups: map[int]shoko.Group{},
-		GroupSeries: map[int][]int{}, EpisodeDone: map[int]bool{}, Episodes: map[int]shoko.Episode{},
-	}
+		SeriesDone: map[int]bool{}, GroupDone: map[int]bool{}, GroupSeries: map[int][]int{}, EpisodeDone: map[int]bool{},
+	}, Series: map[int]shoko.Series{}, Groups: map[int]shoko.Group{}, Episodes: map[int]shoko.Episode{}}
 	for id := 1; id <= series; id++ {
 		var entry shoko.Series
 		fill(reflect.ValueOf(&entry).Elem(), rng)
@@ -151,57 +171,49 @@ func planOf(t *testing.T, state *crawlState) topology.Plan {
 	return plan
 }
 
-// readWhole reads a state file as it is, without dropping anything.
-func readWhole(t *testing.T, path string) *crawlState {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state crawlState
-	if err := json.Unmarshal(data, &state); err != nil {
-		t.Fatal(err)
-	}
-	return &state
-}
-
-// The stored part of the library gives the same plan as all of it, over many
-// random libraries, and reading it back and storing it again changes nothing.
-func TestStoredStateGivesTheSamePlan(t *testing.T) {
+// A state 0.9.2 wrote is read as the stored part of every entry in it, over many
+// random libraries, and saving and loading that again changes nothing.
+func TestWholeStateIsReadAsStored(t *testing.T) {
 	path := t.TempDir() + "/state.json"
 	entries, diagnostics := 0, make(map[string]int)
-	for seed := range int64(60) {
+	for seed := range int64(20) {
 		whole := variedState(rand.New(rand.NewSource(seed)), "f")
-		want := planOf(t, whole)
-		entries += len(want.Entries)
-		for _, diagnostic := range want.Diagnostics {
+		whole.write(t, path)
+		want := *whole.crawlState
+		for _, file := range whole.Files {
+			want.Files = append(want.Files, file.Stored())
+		}
+		want.Series, want.Groups, want.Episodes = storedOf(whole.Series), storedOf(whole.Groups), storedOf(whole.Episodes)
+		for range 2 {
+			loaded, err := loadState(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want.UpdatedAt = loaded.UpdatedAt
+			if !reflect.DeepEqual(loaded, &want) {
+				t.Fatalf("seed %d: read\n%#v\nwant\n%#v", seed, loaded, want)
+			}
+			if err := saveState(path, loaded); err != nil {
+				t.Fatal(err)
+			}
+		}
+		plan := planOf(t, &want)
+		entries += len(plan.Entries)
+		for _, diagnostic := range plan.Diagnostics {
 			diagnostics[strings.Fields(diagnostic.Message)[0]]++
 		}
-		if err := saveState(path, whole); err != nil {
-			t.Fatal(err)
-		}
-		loaded, err := loadState(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := planOf(t, loaded); !reflect.DeepEqual(got, want) {
-			t.Fatalf("seed %d: the stored plan differs\n got %#v\nwant %#v", seed, got, want)
-		}
-		if err := saveState(path, loaded); err != nil {
-			t.Fatal(err)
-		}
-		again, err := loadState(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		loaded.UpdatedAt, again.UpdatedAt = time.Time{}, time.Time{}
-		if !reflect.DeepEqual(loaded, again) {
-			t.Fatalf("seed %d: saving and loading the state again changed it", seed)
-		}
 	}
-	if entries < 1500 || len(diagnostics) < 5 {
+	if entries < 500 || len(diagnostics) < 5 {
 		t.Fatalf("the libraries are not varied enough: %d entries, diagnostics %v", entries, diagnostics)
 	}
+}
+
+func storedOf[W interface{ Stored() S }, S any](entries map[int]W) map[int]S {
+	result := make(map[int]S, len(entries))
+	for id, entry := range entries {
+		result[id] = entry.Stored()
+	}
+	return result
 }
 
 // decodeState reads the top-level fields it does not store entry by entry as
@@ -245,10 +257,9 @@ func TestDecodeStateReadsEveryFieldAndNoBrokenFile(t *testing.T) {
 	}
 }
 
-// Nothing but what is stored ends up in the state, whichever way it was read
-// from Shoko. A record that is put in the state whole makes it grow with
-// Shoko's metadata again.
-func TestStateFilesHoldOnlyStoredFields(t *testing.T) {
+// The snapshot does not grow with metadata that is not read, whichever way its
+// entries were read from Shoko.
+func TestSnapshotSizeDoesNotFollowUnreadMetadata(t *testing.T) {
 	fake := &fakeShoko{
 		files: map[int]fakeFile{9: {path: "a.mkv", series: 7, episode: 42}, 10: {path: "b.mkv", series: 8, episode: 43}},
 		// Series 8 is in no group, and the lists leave episode 43 out, so each
@@ -268,13 +279,6 @@ func TestStateFilesHoldOnlyStoredFields(t *testing.T) {
 		}
 		if limit := int64(2000 + 500*len(fake.files)); info.Size() > limit {
 			t.Errorf("after %s the snapshot of %d files has %d bytes, want at most %d", step, len(fake.files), info.Size(), limit)
-		}
-		loaded, err := loadState(vfs.SnapshotPath(root))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if whole := readWhole(t, vfs.SnapshotPath(root)); !reflect.DeepEqual(whole, loaded) {
-			t.Errorf("after %s the snapshot holds more than it needs", step)
 		}
 	}
 	if _, err := engine.Step(ctx, 0); err != nil {
@@ -327,7 +331,26 @@ func TestSweepComparesFilesAsStored(t *testing.T) {
 
 	// Put the whole file back in the snapshot, as 0.9.2 stored it.
 	path := vfs.SnapshotPath(root)
-	whole := readWhole(t, path)
+	state, err := loadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := wholeState{crawlState: state, Series: map[int]shoko.Series{}, Groups: map[int]shoko.Group{}, Episodes: map[int]shoko.Episode{}}
+	for id := range state.Series {
+		if whole.Series[id], err = engine.client.Series(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id := range state.Groups {
+		if whole.Groups[id], err = engine.client.Group(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id := range state.Episodes {
+		if whole.Episodes[id], err = engine.client.Episode(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	file, err := engine.client.File(ctx, 9)
 	if err != nil {
 		t.Fatal(err)
@@ -336,13 +359,7 @@ func TestSweepComparesFilesAsStored(t *testing.T) {
 		t.Fatal("the fake sent no unread fields")
 	}
 	whole.Files = []shoko.File{file}
-	data, err := json.Marshal(whole)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	whole.write(t, path)
 	before := reads()
 	if _, err := engine.Sweep(ctx); err != nil {
 		t.Fatal(err)
@@ -474,9 +491,7 @@ func TestStepThatOnlyReadsAnOldStateShrinksIt(t *testing.T) {
 	state := variedState(rand.New(rand.NewSource(1)), engine.fingerprint)
 	state.Phase = phaseReady // too short a budget to commit in, whatever is read
 	state.Files[0].SeriesIDs[0].EpisodeIDs[0].ED2K = strings.Repeat("x", 8<<20)
-	if err := saveState(path, state); err != nil {
-		t.Fatal(err)
-	}
+	state.write(t, path)
 	for range 50 {
 		outcome, err := engine.Step(context.Background(), 5*time.Millisecond)
 		if err != nil {

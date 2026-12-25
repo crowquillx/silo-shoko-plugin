@@ -132,7 +132,7 @@ func containsEpisode(values []anidbEpisode, value anidbEpisode) bool {
 
 // linksEpisode reports whether Shoko links the episode to the TMDB or TVDB
 // episode.
-func linksEpisode(episode shoko.Episode, tmdbEpisode, tvdbEpisode int) bool {
+func linksEpisode(episode shoko.StoredEpisode, tmdbEpisode, tvdbEpisode int) bool {
 	for _, id := range episode.IDs.TMDB.Episode {
 		if tmdbEpisode > 0 && id == tmdbEpisode {
 			return true
@@ -149,7 +149,7 @@ func linksEpisode(episode shoko.Episode, tmdbEpisode, tvdbEpisode int) bool {
 // anidbEpisodeOf names a Shoko episode as AniDB does: the series' AniDB
 // anime, which the VFS link names also carry, and the episode's kind and
 // number in it.
-func anidbEpisodeOf(series shoko.Series, episode shoko.Episode) (anidbEpisode, bool) {
+func anidbEpisodeOf(series shoko.StoredSeries, episode shoko.StoredEpisode) (anidbEpisode, bool) {
 	if episode.AniDB == nil || episode.AniDB.EpisodeNumber < 1 {
 		return anidbEpisode{}, false
 	}

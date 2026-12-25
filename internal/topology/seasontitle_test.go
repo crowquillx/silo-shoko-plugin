@@ -9,10 +9,10 @@ import (
 
 // season is a series by its Shoko name, with its AniDB main title and air date
 // when a test needs them.
-func season(id int, name string, anidb ...string) shoko.Series {
-	series := shoko.Series{IDs: shoko.IDs{ID: id}, Name: name, AniDB: &shoko.AnimeMetadata{}}
+func season(id int, name string, anidb ...string) shoko.StoredSeries {
+	series := shoko.StoredSeries{IDs: shoko.IDs{ID: id}, Name: name, AniDB: &shoko.StoredSeriesAnime{}}
 	if len(anidb) > 0 {
-		series.AniDB.Titles = []shoko.Title{{Name: anidb[0], Language: "x-jat", Type: "Main"}}
+		series.AniDB.MainTitles = []shoko.Title{{Name: anidb[0], Language: "x-jat", Type: "Main"}}
 	}
 	if len(anidb) > 1 {
 		series.AniDB.AirDate = anidb[1]
@@ -20,8 +20,8 @@ func season(id int, name string, anidb ...string) shoko.Series {
 	return series
 }
 
-func seasons(names ...string) []shoko.Series {
-	members := make([]shoko.Series, len(names))
+func seasons(names ...string) []shoko.StoredSeries {
+	members := make([]shoko.StoredSeries, len(names))
 	for index, name := range names {
 		members[index] = season(index+1, name)
 	}
@@ -158,14 +158,14 @@ func TestSeasonTitlesTellSameNamedSeasonsApart(t *testing.T) {
 		name    string
 		show    string
 		main    int
-		members []shoko.Series
+		members []shoko.StoredSeries
 		want    []string
 	}{
 		{
 			name: "the rest of the AniDB main title",
 			show: "Tokyo Revengers",
 			main: 1,
-			members: []shoko.Series{
+			members: []shoko.StoredSeries{
 				season(1, "Tokyo Revengers", "Tokyo Revengers", "2021-04-11"),
 				season(2, "Tokyo Revengers", "Tokyo Revengers: Seiya Kessen Hen", "2023-01-08"),
 				season(3, "Tokyo Revengers", "Tokyo Revengers: Tenjiku Hen", "2023-10-04"),
@@ -176,7 +176,7 @@ func TestSeasonTitlesTellSameNamedSeasonsApart(t *testing.T) {
 			name: "a number or year keeps the show's name in front",
 			show: "Gintama",
 			main: 1,
-			members: []shoko.Series{
+			members: []shoko.StoredSeries{
 				season(1, "Gintama", "Gintama", "2006-04-04"),
 				season(2, "Gintama", "Gintama'", "2011-04-04"),
 				season(3, "Gintama", "Gintama' (2012)", "2012-10-04"),
@@ -190,7 +190,7 @@ func TestSeasonTitlesTellSameNamedSeasonsApart(t *testing.T) {
 			name: "the main series keeps the name wherever Shoko lists it",
 			show: "Non Non Biyori",
 			main: 3,
-			members: []shoko.Series{
+			members: []shoko.StoredSeries{
 				season(1, "Non Non Biyori", "Non Non Biyori: Okinawa e Iku Koto ni Natta", "2014-07-23"),
 				season(2, "Non Non Biyori Repeat", "Non Non Biyori Repeat", "2015-07-07"),
 				season(3, "Non Non Biyori", "Non Non Biyori", "2013-10-08"),
@@ -201,7 +201,7 @@ func TestSeasonTitlesTellSameNamedSeasonsApart(t *testing.T) {
 			name: "without the main series, the one that aired first keeps the name",
 			show: "A Certain Magical Index",
 			main: 9,
-			members: []shoko.Series{
+			members: []shoko.StoredSeries{
 				season(1, "A Certain Scientific Railgun", "Toaru Kagaku no Railgun: Motto Marutto Railgun", "2010-07-30"),
 				season(2, "A Certain Scientific Railgun", "Toaru Kagaku no Railgun", "2009-10-03"),
 				season(9, "A Certain Magical Index", "Toaru Majutsu no Index", "2008-10-05"),
@@ -214,7 +214,7 @@ func TestSeasonTitlesTellSameNamedSeasonsApart(t *testing.T) {
 			name: "names that differ only in case are the same name",
 			show: "My-OTOME",
 			main: 1,
-			members: []shoko.Series{
+			members: []shoko.StoredSeries{
 				season(1, "My-OTOME", "Mai-Otome", "2005-10-06"),
 				season(2, "My-Otome", "Mai-Otome 0: S.ifr", "2008-02-22"),
 			},
@@ -224,7 +224,7 @@ func TestSeasonTitlesTellSameNamedSeasonsApart(t *testing.T) {
 			name: "names that differ in punctuation are different names",
 			show: "Cells at Work!",
 			main: 1,
-			members: []shoko.Series{
+			members: []shoko.StoredSeries{
 				season(1, "Cells at Work!", "Hataraku Saibou", "2018-07-08"),
 				season(2, "Cells at Work!!", "Hataraku Saibou!!", "2021-01-09"),
 			},
@@ -234,7 +234,7 @@ func TestSeasonTitlesTellSameNamedSeasonsApart(t *testing.T) {
 			name: "an unrelated or missing AniDB title leaves the name",
 			show: "Medalist",
 			main: 1,
-			members: []shoko.Series{
+			members: []shoko.StoredSeries{
 				season(1, "Medalist", "Medalist", "2025-01-05"),
 				season(2, "Medalist", "Something Else", "2026-01-25"),
 				{IDs: shoko.IDs{ID: 3}, Name: "Medalist"},

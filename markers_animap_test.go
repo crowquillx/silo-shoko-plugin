@@ -34,24 +34,24 @@ func animapView() *reconcile.View {
 		{9, 10, 1, 5, "Normal", 4, 1183965},    // rests on a default, with a TMDB link
 	}
 	view := &reconcile.View{Snapshot: shoko.Snapshot{
-		Series: map[int]shoko.Series{
-			10: {IDs: shoko.IDs{ID: 10, AniDB: 100}, AniDB: &shoko.AnimeMetadata{Type: "TV"}},
-			11: {IDs: shoko.IDs{ID: 11, AniDB: 99}, AniDB: &shoko.AnimeMetadata{Type: "TV"}},
-			12: {IDs: shoko.IDs{ID: 12, AniDB: 102}, AniDB: &shoko.AnimeMetadata{Type: "Movie"}},
+		Series: map[int]shoko.StoredSeries{
+			10: {IDs: shoko.IDs{ID: 10, AniDB: 100}, AniDB: &shoko.StoredSeriesAnime{Type: "TV"}},
+			11: {IDs: shoko.IDs{ID: 11, AniDB: 99}, AniDB: &shoko.StoredSeriesAnime{Type: "TV"}},
+			12: {IDs: shoko.IDs{ID: 12, AniDB: 102}, AniDB: &shoko.StoredSeriesAnime{Type: "Movie"}},
 		},
-		Episodes: map[int]shoko.Episode{},
+		Episodes: map[int]shoko.StoredEpisode{},
 	}}
 	for _, b := range bindings {
 		episodeID := 100 + b.file
-		episode := shoko.Episode{
+		episode := shoko.StoredEpisode{
 			IDs:   shoko.IDs{ID: episodeID, ParentSeries: b.series},
-			AniDB: &shoko.AnimeMetadata{Type: b.kind, EpisodeNumber: b.anidbNumber},
+			AniDB: &shoko.StoredEpisodeAnime{Type: b.kind, EpisodeNumber: b.anidbNumber},
 		}
 		if b.tmdbEpisode != 0 {
 			episode.IDs.TMDB.Episode = []int{b.tmdbEpisode}
 		}
 		view.Snapshot.Episodes[episodeID] = episode
-		view.Snapshot.Files = append(view.Snapshot.Files, shoko.File{ID: b.file, Size: int64(1000 + b.file)})
+		view.Snapshot.Files = append(view.Snapshot.Files, shoko.StoredFile{ID: b.file, Size: int64(1000 + b.file)})
 		group := 1
 		if b.series == 11 {
 			group = 2

@@ -227,7 +227,7 @@ func TestFailedSeriesFailsOnlyWhatNeedsIt(t *testing.T) {
 // The clock in these tests is synctest's, which also fails a test that leaves a
 // goroutine blocked.
 func TestGroupEpisodesReadsAFewSeriesAtATime(t *testing.T) {
-	members := make([]shoko.Series, 100)
+	members := make([]shoko.StoredSeries, 100)
 	for i := range members {
 		members[i].IDs.ID = i + 1
 	}

@@ -11,18 +11,18 @@ import (
 func TestBuildRendersMovieAsSeriesEpisode(t *testing.T) {
 	episodeID := 42
 	snapshot := shoko.Snapshot{
-		Files: []shoko.File{{
+		Files: []shoko.StoredFile{{
 			ID:        9,
-			Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: "Movie/file.mkv", IsAccessible: true}},
-			SeriesIDs: []shoko.FileCrossReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.EpisodeCrossReferenceIDs{{ID: &episodeID}}}},
+			Locations: []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: "Movie/file.mkv", IsAccessible: true}},
+			SeriesIDs: []shoko.StoredFileReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.StoredEpisodeReference{{ID: &episodeID}}}},
 		}},
-		Groups:      map[int]shoko.Group{5: {IDs: shoko.GroupIDs{ID: 5, MainSeries: 7}, Name: "Movie Group"}},
+		Groups:      map[int]shoko.StoredGroup{5: {IDs: shoko.GroupIDs{ID: 5, MainSeries: 7}, Name: "Movie Group"}},
 		GroupSeries: map[int][]int{5: {7}},
-		Series: map[int]shoko.Series{
-			7: {IDs: shoko.IDs{ID: 7}, Name: "Movie", AniDB: &shoko.AnimeMetadata{Type: "Movie", AirDate: "2020-01-01"}},
+		Series: map[int]shoko.StoredSeries{
+			7: {IDs: shoko.IDs{ID: 7}, Name: "Movie", AniDB: &shoko.StoredSeriesAnime{Type: "Movie", AirDate: "2020-01-01"}},
 		},
-		Episodes: map[int]shoko.Episode{
-			42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 1}},
+		Episodes: map[int]shoko.StoredEpisode{
+			42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: 1}},
 		},
 	}
 	plan, err := Build(snapshot, Policy{VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})

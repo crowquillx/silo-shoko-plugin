@@ -41,19 +41,19 @@ type crawlState struct {
 	ManagedFolders map[int]shoko.ManagedFolder `json:"managed_folders"`
 	NextFilePage   map[int]int                 `json:"next_file_page"`
 	// FolderFiles counts the files read from each folder so far.
-	FolderFiles map[int]int           `json:"folder_files,omitempty"`
-	Files       []shoko.File          `json:"files"`
-	SeriesIDs   []int                 `json:"series_ids"`
-	SeriesDone  map[int]bool          `json:"series_done"`
-	Series      map[int]shoko.Series  `json:"series"`
-	GroupIDs    []int                 `json:"group_ids"`
-	GroupDone   map[int]bool          `json:"group_done"`
-	Groups      map[int]shoko.Group   `json:"groups"`
-	GroupSeries map[int][]int         `json:"group_series"`
-	EpisodeIDs  []int                 `json:"episode_ids"`
-	EpisodeDone map[int]bool          `json:"episode_done"`
-	Episodes    map[int]shoko.Episode `json:"episodes"`
-	UpdatedAt   time.Time             `json:"updated_at"`
+	FolderFiles map[int]int                 `json:"folder_files,omitempty"`
+	Files       []shoko.StoredFile          `json:"files"`
+	SeriesIDs   []int                       `json:"series_ids"`
+	SeriesDone  map[int]bool                `json:"series_done"`
+	Series      map[int]shoko.StoredSeries  `json:"series"`
+	GroupIDs    []int                       `json:"group_ids"`
+	GroupDone   map[int]bool                `json:"group_done"`
+	Groups      map[int]shoko.StoredGroup   `json:"groups"`
+	GroupSeries map[int][]int               `json:"group_series"`
+	EpisodeIDs  []int                       `json:"episode_ids"`
+	EpisodeDone map[int]bool                `json:"episode_done"`
+	Episodes    map[int]shoko.StoredEpisode `json:"episodes"`
+	UpdatedAt   time.Time                   `json:"updated_at"`
 }
 
 // fileStamp identifies one written version of a state file.
@@ -119,13 +119,13 @@ func readState(path string, info os.FileInfo) (*crawlState, error) {
 		state.SeriesDone = make(map[int]bool)
 	}
 	if state.Series == nil {
-		state.Series = make(map[int]shoko.Series)
+		state.Series = make(map[int]shoko.StoredSeries)
 	}
 	if state.GroupDone == nil {
 		state.GroupDone = make(map[int]bool)
 	}
 	if state.Groups == nil {
-		state.Groups = make(map[int]shoko.Group)
+		state.Groups = make(map[int]shoko.StoredGroup)
 	}
 	if state.GroupSeries == nil {
 		state.GroupSeries = make(map[int][]int)
@@ -134,16 +134,16 @@ func readState(path string, info os.FileInfo) (*crawlState, error) {
 		state.EpisodeDone = make(map[int]bool)
 	}
 	if state.Episodes == nil {
-		state.Episodes = make(map[int]shoko.Episode)
+		state.Episodes = make(map[int]shoko.StoredEpisode)
 	}
 	return state, nil
 }
 
-// decodeState reads a crawl state one entry at a time and keeps of each what a
-// new state would. So reading takes about the memory the state itself does,
-// whatever the size of the file, and there is no size saveState can write that
-// cannot be read back. Versions up to 0.9.2 stored every entry whole, in files
-// several times the size, and refused to read more than 256 MiB of them.
+// decodeState reads a crawl state one entry at a time. So reading takes about
+// the memory the state itself does, whatever the size of the file, and there is
+// no size saveState can write that cannot be read back. Versions up to 0.9.2
+// stored every entry whole, in files several times the size, and refused to
+// read more than 256 MiB of them.
 func decodeState(reader io.Reader) (*crawlState, error) {
 	decoder := json.NewDecoder(bufio.NewReaderSize(reader, 1<<20))
 	state := &crawlState{}
@@ -152,11 +152,11 @@ func decodeState(reader io.Reader) (*crawlState, error) {
 		case "files":
 			return decodeFiles(decoder, state)
 		case "series":
-			return decodeEntries(decoder, &state.Series, storedSeries)
+			return decodeEntries(decoder, &state.Series)
 		case "groups":
-			return decodeEntries(decoder, &state.Groups, storedGroup)
+			return decodeEntries(decoder, &state.Groups)
 		case "episodes":
-			return decodeEntries(decoder, &state.Episodes, storedEpisode)
+			return decodeEntries(decoder, &state.Episodes)
 		}
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
@@ -189,7 +189,7 @@ func decodeObject(decoder *json.Decoder, value func(key string) error) error {
 	})
 }
 
-func decodeEntries[T any](decoder *json.Decoder, entries *map[int]T, stored func(T) T) error {
+func decodeEntries[T any](decoder *json.Decoder, entries *map[int]T) error {
 	*entries = make(map[int]T)
 	return decodeObject(decoder, func(key string) error {
 		id, err := strconv.Atoi(key)
@@ -200,18 +200,18 @@ func decodeEntries[T any](decoder *json.Decoder, entries *map[int]T, stored func
 		if err := decoder.Decode(&entry); err != nil {
 			return err
 		}
-		(*entries)[id] = stored(entry)
+		(*entries)[id] = entry
 		return nil
 	})
 }
 
 func decodeFiles(decoder *json.Decoder, state *crawlState) error {
 	return decodeUntil(decoder, '[', func() error {
-		var file shoko.File
+		var file shoko.StoredFile
 		if err := decoder.Decode(&file); err != nil {
 			return err
 		}
-		state.Files = append(state.Files, storedFile(file))
+		state.Files = append(state.Files, file)
 		return nil
 	})
 }

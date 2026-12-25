@@ -137,7 +137,7 @@ const linkedOnlyElsewhereMessage = "Shoko links the file only to sources other t
 // addFile adds an entry for each episode the file is linked to. Unless the
 // policy includes variations, a variation is skipped for the episodes in
 // covered: those a file that is not a variation already has a link for.
-func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.File, covered map[int]struct{}, seenKeys map[string]struct{}, groupLayouts map[int]GroupLayout, seriesGroups map[int]int) {
+func (plan *Plan) addFile(snapshot shoko.Snapshot, policy Policy, file shoko.StoredFile, covered map[int]struct{}, seenKeys map[string]struct{}, groupLayouts map[int]GroupLayout, seriesGroups map[int]int) {
 	skipCovered := file.IsVariation && !policy.IncludeVariations
 	location, ok, diagnostic := chooseLocation(file, policy.ManagedFolderMap)
 	if !ok {
@@ -232,7 +232,7 @@ func newSeriesGroups(snapshot shoko.Snapshot) map[int]int {
 	return groups
 }
 
-func completeAirDate(series shoko.Series) (time.Time, bool) {
+func completeAirDate(series shoko.StoredSeries) (time.Time, bool) {
 	if series.AniDB == nil {
 		return time.Time{}, false
 	}
@@ -247,8 +247,8 @@ func completeAirDate(series shoko.Series) (time.Time, bool) {
 // daily Shoko keeps rather than counts as a duplicate, then the primary of its
 // group, and otherwise Shoko's order. A file with one location, or from a
 // stable server, which sends none of these, gets its first accessible one.
-func chooseLocation(file shoko.File, roots map[int]string) (shoko.Location, bool, Diagnostic) {
-	var best, fallback *shoko.Location
+func chooseLocation(file shoko.StoredFile, roots map[int]string) (shoko.StoredLocation, bool, Diagnostic) {
+	var best, fallback *shoko.StoredLocation
 	for i := range file.Locations {
 		location := &file.Locations[i]
 		root, mapped := roots[location.ManagedFolderID]
@@ -267,7 +267,7 @@ func chooseLocation(file shoko.File, roots map[int]string) (shoko.Location, bool
 		return *best, true, Diagnostic{}
 	}
 	if fallback == nil {
-		return shoko.Location{}, false, Diagnostic{
+		return shoko.StoredLocation{}, false, Diagnostic{
 			FileID:   file.ID,
 			Message:  "file has no location in a configured managed-folder map",
 			Severity: "warning",
@@ -282,7 +282,7 @@ func chooseLocation(file shoko.File, roots map[int]string) (shoko.Location, bool
 
 // locationRank orders a file's locations for chooseLocation; higher is
 // better.
-func locationRank(location shoko.Location) int {
+func locationRank(location shoko.StoredLocation) int {
 	rank := 0
 	if !location.IsSymbolicLink {
 		rank += 4
@@ -296,7 +296,7 @@ func locationRank(location shoko.Location) int {
 	return rank
 }
 
-func resolveEpisode(snapshot shoko.Snapshot, seriesID int, reference shoko.EpisodeCrossReferenceIDs) (shoko.Episode, int, bool) {
+func resolveEpisode(snapshot shoko.Snapshot, seriesID int, reference shoko.StoredEpisodeReference) (shoko.StoredEpisode, int, bool) {
 	if reference.ID != nil {
 		if episode, ok := snapshot.Episodes[*reference.ID]; ok {
 			return episode, *reference.ID, true
@@ -313,10 +313,10 @@ func resolveEpisode(snapshot shoko.Snapshot, seriesID int, reference shoko.Episo
 			return episode, id, true
 		}
 	}
-	return shoko.Episode{}, 0, false
+	return shoko.StoredEpisode{}, 0, false
 }
 
-func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series, seriesID int, episode shoko.Episode, episodeID int, group shoko.Group, groupID int, groupLayout GroupLayout, snapshot shoko.Snapshot) Entry {
+func makeEntry(sourceRoot, relative string, file shoko.StoredFile, series shoko.StoredSeries, seriesID int, episode shoko.StoredEpisode, episodeID int, group shoko.StoredGroup, groupID int, groupLayout GroupLayout, snapshot shoko.Snapshot) Entry {
 	relative = filepath.FromSlash(relative)
 	target := filepath.Join(sourceRoot, relative)
 	ext := filepath.Ext(relative)
@@ -354,11 +354,11 @@ func makeEntry(sourceRoot, relative string, file shoko.File, series shoko.Series
 	}
 }
 
-func groupRootSegment(snapshot shoko.Snapshot, group shoko.Group, groupID int, current shoko.Series) string {
+func groupRootSegment(snapshot shoko.Snapshot, group shoko.StoredGroup, groupID int, current shoko.StoredSeries) string {
 	return rootSegment(cleanSegment(group.Name), groupYear(snapshot, group, groupID, current))
 }
 
-func groupYear(snapshot shoko.Snapshot, group shoko.Group, groupID int, current shoko.Series) int {
+func groupYear(snapshot shoko.Snapshot, group shoko.StoredGroup, groupID int, current shoko.StoredSeries) int {
 	if group.IDs.MainSeries != 0 {
 		if main, ok := snapshot.Series[group.IDs.MainSeries]; ok {
 			if year := main.AniDB.AirYear(); year != 0 {

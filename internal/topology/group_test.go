@@ -7,22 +7,22 @@ import (
 	"github.com/crowquillx/silo-shoko-plugin/internal/shoko"
 )
 
-func member(id int, kind string) shoko.Series {
-	return shoko.Series{IDs: shoko.IDs{ID: id}, AniDB: &shoko.AnimeMetadata{Type: kind}}
+func member(id int, kind string) shoko.StoredSeries {
+	return shoko.StoredSeries{IDs: shoko.IDs{ID: id}, AniDB: &shoko.StoredSeriesAnime{Type: kind}}
 }
 
-func regular(number int) shoko.Episode {
-	return shoko.Episode{AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: number}}
+func regular(number int) shoko.StoredEpisode {
+	return shoko.StoredEpisode{AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: number}}
 }
 
-func extra(kind string, number int) shoko.Episode {
-	return shoko.Episode{AniDB: &shoko.AnimeMetadata{Type: kind, EpisodeNumber: number}}
+func extra(kind string, number int) shoko.StoredEpisode {
+	return shoko.StoredEpisode{AniDB: &shoko.StoredEpisodeAnime{Type: kind, EpisodeNumber: number}}
 }
 
 // Every series in a group is a season, in the order Shoko lists them. The IDs and
 // types here are deliberately out of order to show neither affects the result.
 func TestEverySeriesIsASeasonInShokoOrder(t *testing.T) {
-	members := []shoko.Series{
+	members := []shoko.StoredSeries{
 		member(50, "Movie"),
 		member(10, "TV"),
 		member(40, "OVA"),
@@ -44,8 +44,8 @@ func TestEverySeriesIsASeasonInShokoOrder(t *testing.T) {
 }
 
 func TestSeriesWithoutMetadataStillGetsASeason(t *testing.T) {
-	series := shoko.Series{IDs: shoko.IDs{ID: 1}}
-	layout := NewGroupLayout([]shoko.Series{series})
+	series := shoko.StoredSeries{IDs: shoko.IDs{ID: 1}}
+	layout := NewGroupLayout([]shoko.StoredSeries{series})
 	if season, number := layout.Position(series, regular(2)); season != 1 || number != 2 {
 		t.Fatalf("episode = S%02dE%02d, want S01E02", season, number)
 	}
@@ -53,7 +53,7 @@ func TestSeriesWithoutMetadataStillGetsASeason(t *testing.T) {
 
 func TestMoviesAreNotCollapsedIntoOneSeason(t *testing.T) {
 	first, second := member(1, "Movie"), member(2, "Movie")
-	layout := NewGroupLayout([]shoko.Series{first, second})
+	layout := NewGroupLayout([]shoko.StoredSeries{first, second})
 	if season, number := layout.Position(first, regular(1)); season != 1 || number != 1 {
 		t.Fatalf("first movie = S%02dE%02d, want S01E01", season, number)
 	}
@@ -63,7 +63,7 @@ func TestMoviesAreNotCollapsedIntoOneSeason(t *testing.T) {
 }
 
 func TestSeasonZeroNumbersAreUniqueAcrossSeriesAndTypes(t *testing.T) {
-	members := []shoko.Series{member(1, "TV"), member(2, "OVA"), member(3, "Movie")}
+	members := []shoko.StoredSeries{member(1, "TV"), member(2, "OVA"), member(3, "Movie")}
 	layout := NewGroupLayout(members)
 	seen := map[int]string{}
 	for _, series := range members {
@@ -86,7 +86,7 @@ func TestSeasonZeroNumbersAreUniqueAcrossSeriesAndTypes(t *testing.T) {
 }
 
 func TestSeasonZeroNumberStaysInFiveDigitsForHugeGroups(t *testing.T) {
-	members := make([]shoko.Series, 150)
+	members := make([]shoko.StoredSeries, 150)
 	for i := range members {
 		members[i] = member(i+1, "Movie")
 	}
@@ -106,18 +106,18 @@ func TestSeriesFollowsItsParentGroupWhenTwoGroupsListIt(t *testing.T) {
 		id := 42
 		seriesID := 7
 		snapshot := shoko.Snapshot{
-			Files: []shoko.File{{
+			Files: []shoko.StoredFile{{
 				ID:        9,
-				Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: "a.mkv", IsAccessible: true}},
-				SeriesIDs: []shoko.FileCrossReference{{
+				Locations: []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: "a.mkv", IsAccessible: true}},
+				SeriesIDs: []shoko.StoredFileReference{{
 					SeriesID:   shoko.SeriesCrossReferenceIDs{ID: &seriesID},
-					EpisodeIDs: []shoko.EpisodeCrossReferenceIDs{{ID: &id}},
+					EpisodeIDs: []shoko.StoredEpisodeReference{{ID: &id}},
 				}},
 			}},
-			Series:      map[int]shoko.Series{7: series},
-			Groups:      map[int]shoko.Group{3: {Name: "Three"}, 4: {Name: "Four"}},
+			Series:      map[int]shoko.StoredSeries{7: series},
+			Groups:      map[int]shoko.StoredGroup{3: {Name: "Three"}, 4: {Name: "Four"}},
 			GroupSeries: map[int][]int{3: {7}, 4: {7}},
-			Episodes:    map[int]shoko.Episode{42: regular(1)},
+			Episodes:    map[int]shoko.StoredEpisode{42: regular(1)},
 		}
 		plan, err := Build(snapshot, Policy{VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media"}})
 		if err != nil {

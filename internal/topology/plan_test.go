@@ -15,13 +15,13 @@ import (
 func TestBuildCreatesStableLogicalEpisodeEntry(t *testing.T) {
 	episodeID := 42
 	snapshot := shoko.Snapshot{
-		Files: []shoko.File{{
+		Files: []shoko.StoredFile{{
 			ID:        9,
-			Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: "Show/Episode.mkv", IsAccessible: true}},
-			SeriesIDs: []shoko.FileCrossReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.EpisodeCrossReferenceIDs{{ID: &episodeID}}}},
+			Locations: []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: "Show/Episode.mkv", IsAccessible: true}},
+			SeriesIDs: []shoko.StoredFileReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.StoredEpisodeReference{{ID: &episodeID}}}},
 		}},
-		Series:   map[int]shoko.Series{7: {IDs: shoko.IDs{ID: 7}, Name: "My Show", AniDB: &shoko.AnimeMetadata{AirDate: "2014-07-06"}}},
-		Episodes: map[int]shoko.Episode{42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, Name: "Episode one", AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 1}}},
+		Series:   map[int]shoko.StoredSeries{7: {IDs: shoko.IDs{ID: 7}, Name: "My Show", AniDB: &shoko.StoredSeriesAnime{AirDate: "2014-07-06"}}},
+		Episodes: map[int]shoko.StoredEpisode{42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: 1}}},
 	}
 	plan, err := Build(snapshot, Policy{Mode: ModeAniDB, VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})
 	if err != nil {
@@ -43,15 +43,15 @@ func TestBuildCreatesStableLogicalEpisodeEntry(t *testing.T) {
 func TestBuildKeepsMultipleEpisodeBindings(t *testing.T) {
 	first, second := 42, 43
 	snapshot := shoko.Snapshot{
-		Files: []shoko.File{{
+		Files: []shoko.StoredFile{{
 			ID:        9,
-			Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: "Show/Episode.mkv", IsAccessible: true}},
-			SeriesIDs: []shoko.FileCrossReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.EpisodeCrossReferenceIDs{{ID: &first}, {ID: &second}}}},
+			Locations: []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: "Show/Episode.mkv", IsAccessible: true}},
+			SeriesIDs: []shoko.StoredFileReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.StoredEpisodeReference{{ID: &first}, {ID: &second}}}},
 		}},
-		Series: map[int]shoko.Series{7: {IDs: shoko.IDs{ID: 7}, Name: "My Show"}},
-		Episodes: map[int]shoko.Episode{
-			42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 1}},
-			43: {IDs: shoko.IDs{ID: 43, ParentSeries: 7}, AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 2}},
+		Series: map[int]shoko.StoredSeries{7: {IDs: shoko.IDs{ID: 7}, Name: "My Show"}},
+		Episodes: map[int]shoko.StoredEpisode{
+			42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: 1}},
+			43: {IDs: shoko.IDs{ID: 43, ParentSeries: 7}, AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: 2}},
 		},
 	}
 	plan, err := Build(snapshot, Policy{VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})
@@ -64,24 +64,24 @@ func TestBuildKeepsMultipleEpisodeBindings(t *testing.T) {
 }
 
 func TestBuildKeepsVariationsOnlyForEpisodesWithoutAnotherFile(t *testing.T) {
-	file := func(id int, variation bool, episodes ...int) shoko.File {
-		references := make([]shoko.EpisodeCrossReferenceIDs, 0, len(episodes))
+	file := func(id int, variation bool, episodes ...int) shoko.StoredFile {
+		references := make([]shoko.StoredEpisodeReference, 0, len(episodes))
 		for _, episode := range episodes {
-			references = append(references, shoko.EpisodeCrossReferenceIDs{ID: intPtr(episode)})
+			references = append(references, shoko.StoredEpisodeReference{ID: intPtr(episode)})
 		}
-		return shoko.File{
+		return shoko.StoredFile{
 			ID:          id,
 			IsVariation: variation,
-			Locations:   []shoko.Location{{ManagedFolderID: 1, RelativePath: fmt.Sprintf("Show/%d.mkv", id), IsAccessible: true}},
-			SeriesIDs:   []shoko.FileCrossReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: references}},
+			Locations:   []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: fmt.Sprintf("Show/%d.mkv", id), IsAccessible: true}},
+			SeriesIDs:   []shoko.StoredFileReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: references}},
 		}
 	}
-	episodes := map[int]shoko.Episode{}
+	episodes := map[int]shoko.StoredEpisode{}
 	for number := 1; number <= 3; number++ {
-		episodes[40+number] = shoko.Episode{IDs: shoko.IDs{ID: 40 + number, ParentSeries: 7}, AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: number}}
+		episodes[40+number] = shoko.StoredEpisode{IDs: shoko.IDs{ID: 40 + number, ParentSeries: 7}, AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: number}}
 	}
 	snapshot := shoko.Snapshot{
-		Files: []shoko.File{
+		Files: []shoko.StoredFile{
 			// Listed first, so the order of files does not decide.
 			file(2, true, 41),     // another version of episode 41
 			file(1, false, 41),    // episode 41's own file
@@ -89,7 +89,7 @@ func TestBuildKeepsVariationsOnlyForEpisodesWithoutAnotherFile(t *testing.T) {
 			file(4, true, 42),     // marked as variations
 			file(5, true, 41, 43), // covers 41 again, and 43, which has no other file
 		},
-		Series:   map[int]shoko.Series{7: {IDs: shoko.IDs{ID: 7}, Name: "My Show"}},
+		Series:   map[int]shoko.StoredSeries{7: {IDs: shoko.IDs{ID: 7}, Name: "My Show"}},
 		Episodes: episodes,
 	}
 	links := func(policy Policy) []string {
@@ -117,13 +117,13 @@ func TestBuildKeepsVariationsOnlyForEpisodesWithoutAnotherFile(t *testing.T) {
 func TestBuildRejectsTraversalLocation(t *testing.T) {
 	episodeID := 42
 	snapshot := shoko.Snapshot{
-		Files: []shoko.File{{
+		Files: []shoko.StoredFile{{
 			ID:        9,
-			Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: "../outside.mkv", IsAccessible: true}},
-			SeriesIDs: []shoko.FileCrossReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.EpisodeCrossReferenceIDs{{ID: &episodeID}}}},
+			Locations: []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: "../outside.mkv", IsAccessible: true}},
+			SeriesIDs: []shoko.StoredFileReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.StoredEpisodeReference{{ID: &episodeID}}}},
 		}},
-		Series:   map[int]shoko.Series{7: {IDs: shoko.IDs{ID: 7}, Name: "My Show"}},
-		Episodes: map[int]shoko.Episode{42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 1}}},
+		Series:   map[int]shoko.StoredSeries{7: {IDs: shoko.IDs{ID: 7}, Name: "My Show"}},
+		Episodes: map[int]shoko.StoredEpisode{42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: 1}}},
 	}
 	plan, err := Build(snapshot, Policy{VFSRoot: "/vfs", ManagedFolderMap: map[int]string{1: "/media/anime"}})
 	if err != nil {
@@ -139,13 +139,13 @@ func intPtr(value int) *int { return &value }
 func singleFileSnapshot(relative, seriesName string) shoko.Snapshot {
 	episodeID := 42
 	return shoko.Snapshot{
-		Files: []shoko.File{{
+		Files: []shoko.StoredFile{{
 			ID:        9,
-			Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: relative, IsAccessible: true}},
-			SeriesIDs: []shoko.FileCrossReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.EpisodeCrossReferenceIDs{{ID: &episodeID}}}},
+			Locations: []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: relative, IsAccessible: true}},
+			SeriesIDs: []shoko.StoredFileReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(7)}, EpisodeIDs: []shoko.StoredEpisodeReference{{ID: &episodeID}}}},
 		}},
-		Series:   map[int]shoko.Series{7: {IDs: shoko.IDs{ID: 7}, Name: seriesName, AniDB: &shoko.AnimeMetadata{Type: "TV"}}},
-		Episodes: map[int]shoko.Episode{42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 1}}},
+		Series:   map[int]shoko.StoredSeries{7: {IDs: shoko.IDs{ID: 7}, Name: seriesName, AniDB: &shoko.StoredSeriesAnime{Type: "TV"}}},
+		Episodes: map[int]shoko.StoredEpisode{42: {IDs: shoko.IDs{ID: 42, ParentSeries: 7}, AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: 1}}},
 	}
 }
 
@@ -222,7 +222,7 @@ func TestBuildStripsPartTokensFromLinkNames(t *testing.T) {
 func TestEpisodeNumbersKeepUngroupedTypesApart(t *testing.T) {
 	seen := map[int]string{}
 	for _, kind := range []string{"Special", "Credits", "Trailer", "Parody", "Other"} {
-		season, number := EpisodeNumbers(shoko.Episode{AniDB: &shoko.AnimeMetadata{Type: kind, EpisodeNumber: 1}})
+		season, number := EpisodeNumbers(shoko.StoredEpisode{AniDB: &shoko.StoredEpisodeAnime{Type: kind, EpisodeNumber: 1}})
 		if season != 0 {
 			t.Fatalf("%s season = %d", kind, season)
 		}
@@ -236,29 +236,29 @@ func TestEpisodeNumbersKeepUngroupedTypesApart(t *testing.T) {
 func TestBuildNumbersGroupSeasonsInShokoOrder(t *testing.T) {
 	firstEpisodeID, secondEpisodeID := 1001, 1002
 	snapshot := shoko.Snapshot{
-		Files: []shoko.File{
+		Files: []shoko.StoredFile{
 			{
 				ID:        11,
-				Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: "first.mkv", IsAccessible: true}},
-				SeriesIDs: []shoko.FileCrossReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(101)}, EpisodeIDs: []shoko.EpisodeCrossReferenceIDs{{ID: &firstEpisodeID}}}},
+				Locations: []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: "first.mkv", IsAccessible: true}},
+				SeriesIDs: []shoko.StoredFileReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(101)}, EpisodeIDs: []shoko.StoredEpisodeReference{{ID: &firstEpisodeID}}}},
 			},
 			{
 				ID:        12,
-				Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: "second.mkv", IsAccessible: true}},
-				SeriesIDs: []shoko.FileCrossReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(102)}, EpisodeIDs: []shoko.EpisodeCrossReferenceIDs{{ID: &secondEpisodeID}}}},
+				Locations: []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: "second.mkv", IsAccessible: true}},
+				SeriesIDs: []shoko.StoredFileReference{{SeriesID: shoko.SeriesCrossReferenceIDs{ID: intPtr(102)}, EpisodeIDs: []shoko.StoredEpisodeReference{{ID: &secondEpisodeID}}}},
 			},
 		},
-		Groups: map[int]shoko.Group{
+		Groups: map[int]shoko.StoredGroup{
 			50: {IDs: shoko.GroupIDs{ID: 50, MainSeries: 101}, Name: "Monogatari"},
 		},
 		GroupSeries: map[int][]int{50: {101, 102}},
-		Series: map[int]shoko.Series{
-			101: {IDs: shoko.IDs{ID: 101}, Name: "Bakemonogatari", AniDB: &shoko.AnimeMetadata{Type: "TV", AirDate: "2009-07-03"}},
-			102: {IDs: shoko.IDs{ID: 102}, Name: "Nisemonogatari", AniDB: &shoko.AnimeMetadata{Type: "TV", AirDate: "2012-01-08"}},
+		Series: map[int]shoko.StoredSeries{
+			101: {IDs: shoko.IDs{ID: 101}, Name: "Bakemonogatari", AniDB: &shoko.StoredSeriesAnime{Type: "TV", AirDate: "2009-07-03"}},
+			102: {IDs: shoko.IDs{ID: 102}, Name: "Nisemonogatari", AniDB: &shoko.StoredSeriesAnime{Type: "TV", AirDate: "2012-01-08"}},
 		},
-		Episodes: map[int]shoko.Episode{
-			1001: {IDs: shoko.IDs{ID: 1001, ParentSeries: 101}, AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 1}},
-			1002: {IDs: shoko.IDs{ID: 1002, ParentSeries: 102}, AniDB: &shoko.AnimeMetadata{Type: "Episode", EpisodeNumber: 1}},
+		Episodes: map[int]shoko.StoredEpisode{
+			1001: {IDs: shoko.IDs{ID: 1001, ParentSeries: 101}, AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: 1}},
+			1002: {IDs: shoko.IDs{ID: 1002, ParentSeries: 102}, AniDB: &shoko.StoredEpisodeAnime{Type: "Episode", EpisodeNumber: 1}},
 		},
 	}
 	plan, err := Build(snapshot, Policy{ManagedFolderMap: map[int]string{1: "/media/anime"}, VFSRoot: "/vfs"})
@@ -293,9 +293,9 @@ func TestBuildNumbersGroupSeasonsInShokoOrder(t *testing.T) {
 
 func TestChooseLocationPrefersTheFileItselfOverItsLinks(t *testing.T) {
 	roots := map[int]string{1: "/media/a", 2: "/media/b"}
-	choose := func(locations ...shoko.Location) int {
+	choose := func(locations ...shoko.StoredLocation) int {
 		t.Helper()
-		location, ok, _ := chooseLocation(shoko.File{ID: 9, Locations: locations}, roots)
+		location, ok, _ := chooseLocation(shoko.StoredFile{ID: 9, Locations: locations}, roots)
 		if !ok {
 			t.Fatal("no location chosen")
 		}
@@ -304,33 +304,33 @@ func TestChooseLocationPrefersTheFileItselfOverItsLinks(t *testing.T) {
 
 	// A stable server sends no file groups: the first accessible location.
 	if got := choose(
-		shoko.Location{ID: 1, ManagedFolderID: 3, IsAccessible: true},
-		shoko.Location{ID: 2, ManagedFolderID: 1},
-		shoko.Location{ID: 3, ManagedFolderID: 2, IsAccessible: true},
-		shoko.Location{ID: 4, ManagedFolderID: 1, IsAccessible: true},
+		shoko.StoredLocation{ID: 1, ManagedFolderID: 3, IsAccessible: true},
+		shoko.StoredLocation{ID: 2, ManagedFolderID: 1},
+		shoko.StoredLocation{ID: 3, ManagedFolderID: 2, IsAccessible: true},
+		shoko.StoredLocation{ID: 4, ManagedFolderID: 1, IsAccessible: true},
 	); got != 3 {
 		t.Fatalf("stable server's locations: chose %d, want 3", got)
 	}
 	// A symbolic link listed first loses to the file it leads to.
 	if got := choose(
-		shoko.Location{ID: 5, ManagedFolderID: 1, IsAccessible: true, IsSymbolicLink: true, PrimaryID: 6, IsPreferredGroup: true},
-		shoko.Location{ID: 6, ManagedFolderID: 2, IsAccessible: true, PrimaryID: 6, IsPreferredGroup: true},
+		shoko.StoredLocation{ID: 5, ManagedFolderID: 1, IsAccessible: true, IsSymbolicLink: true, PrimaryID: 6, IsPreferredGroup: true},
+		shoko.StoredLocation{ID: 6, ManagedFolderID: 2, IsAccessible: true, PrimaryID: 6, IsPreferredGroup: true},
 	); got != 6 {
 		t.Fatalf("symbolic link and its file: chose %d, want 6", got)
 	}
 	// A kept group wins over a duplicate, and a group's primary over its hard
 	// links.
 	if got := choose(
-		shoko.Location{ID: 7, ManagedFolderID: 1, IsAccessible: true, PrimaryID: 7},
-		shoko.Location{ID: 8, ManagedFolderID: 1, IsAccessible: true, PrimaryID: 9, IsPreferredGroup: true},
-		shoko.Location{ID: 9, ManagedFolderID: 2, IsAccessible: true, PrimaryID: 9, IsPreferredGroup: true},
+		shoko.StoredLocation{ID: 7, ManagedFolderID: 1, IsAccessible: true, PrimaryID: 7},
+		shoko.StoredLocation{ID: 8, ManagedFolderID: 1, IsAccessible: true, PrimaryID: 9, IsPreferredGroup: true},
+		shoko.StoredLocation{ID: 9, ManagedFolderID: 2, IsAccessible: true, PrimaryID: 9, IsPreferredGroup: true},
 	); got != 9 {
 		t.Fatalf("duplicate and hard-linked group: chose %d, want 9", got)
 	}
 	// An accessible link still wins over the inaccessible file.
 	if got := choose(
-		shoko.Location{ID: 10, ManagedFolderID: 1, PrimaryID: 10, IsPreferredGroup: true},
-		shoko.Location{ID: 11, ManagedFolderID: 2, IsAccessible: true, IsSymbolicLink: true, PrimaryID: 10, IsPreferredGroup: true},
+		shoko.StoredLocation{ID: 10, ManagedFolderID: 1, PrimaryID: 10, IsPreferredGroup: true},
+		shoko.StoredLocation{ID: 11, ManagedFolderID: 2, IsAccessible: true, IsSymbolicLink: true, PrimaryID: 10, IsPreferredGroup: true},
 	); got != 11 {
 		t.Fatalf("inaccessible file and accessible link: chose %d, want 11", got)
 	}
@@ -340,16 +340,16 @@ func TestChooseLocationPrefersTheFileItselfOverItsLinks(t *testing.T) {
 // under, so the plan says why it is left out instead of dropping it silently.
 func TestBuildReportsAFileLinkedOnlyToOtherSources(t *testing.T) {
 	snapshot := shoko.Snapshot{
-		Files: []shoko.File{
+		Files: []shoko.StoredFile{
 			{
 				ID:                      9,
-				Locations:               []shoko.Location{{ManagedFolderID: 1, RelativePath: "Show/Episode.mkv", IsAccessible: true}},
+				Locations:               []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: "Show/Episode.mkv", IsAccessible: true}},
 				MetadataCrossReferences: []shoko.MetadataCrossReference{{IDs: []string{"tmdb://episode/12"}}},
 			},
 			{
 				// Unrecognized files are common and stay quiet.
 				ID:        10,
-				Locations: []shoko.Location{{ManagedFolderID: 1, RelativePath: "Show/Unknown.mkv", IsAccessible: true}},
+				Locations: []shoko.StoredLocation{{ManagedFolderID: 1, RelativePath: "Show/Unknown.mkv", IsAccessible: true}},
 			},
 		},
 	}

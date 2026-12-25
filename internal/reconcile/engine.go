@@ -299,14 +299,14 @@ func (e *Engine) newState() *crawlState {
 		FolderIDs:      append([]int(nil), e.folderIDs...),
 		ManagedFolders: make(map[int]shoko.ManagedFolder),
 		NextFilePage:   nextPages,
-		Files:          make([]shoko.File, 0),
+		Files:          make([]shoko.StoredFile, 0),
 		SeriesDone:     make(map[int]bool),
-		Series:         make(map[int]shoko.Series),
+		Series:         make(map[int]shoko.StoredSeries),
 		GroupDone:      make(map[int]bool),
-		Groups:         make(map[int]shoko.Group),
+		Groups:         make(map[int]shoko.StoredGroup),
 		GroupSeries:    make(map[int][]int),
 		EpisodeDone:    make(map[int]bool),
-		Episodes:       make(map[int]shoko.Episode),
+		Episodes:       make(map[int]shoko.StoredEpisode),
 	}
 }
 
@@ -640,7 +640,7 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 func (e *Engine) commit(ctx context.Context, locked *vfs.Reconciler, state *crawlState, incremental bool) (topology.Plan, vfs.Result, error) {
 	snapshot := shoko.Snapshot{
 		ManagedFolders: cloneFolders(state.ManagedFolders),
-		Files:          append([]shoko.File(nil), state.Files...),
+		Files:          append([]shoko.StoredFile(nil), state.Files...),
 		Series:         cloneSeries(state.Series),
 		Groups:         cloneGroups(state.Groups),
 		GroupSeries:    cloneGroupSeries(state.GroupSeries),
@@ -767,15 +767,15 @@ func cloneFolders(values map[int]shoko.ManagedFolder) map[int]shoko.ManagedFolde
 	return result
 }
 
-func cloneSeries(values map[int]shoko.Series) map[int]shoko.Series {
-	result := make(map[int]shoko.Series, len(values))
+func cloneSeries(values map[int]shoko.StoredSeries) map[int]shoko.StoredSeries {
+	result := make(map[int]shoko.StoredSeries, len(values))
 	for key, value := range values {
 		result[key] = value
 	}
 	return result
 }
-func cloneGroups(values map[int]shoko.Group) map[int]shoko.Group {
-	result := make(map[int]shoko.Group, len(values))
+func cloneGroups(values map[int]shoko.StoredGroup) map[int]shoko.StoredGroup {
+	result := make(map[int]shoko.StoredGroup, len(values))
 	for key, value := range values {
 		result[key] = value
 	}
@@ -790,8 +790,8 @@ func cloneGroupSeries(values map[int][]int) map[int][]int {
 	return result
 }
 
-func cloneEpisodes(values map[int]shoko.Episode) map[int]shoko.Episode {
-	result := make(map[int]shoko.Episode, len(values))
+func cloneEpisodes(values map[int]shoko.StoredEpisode) map[int]shoko.StoredEpisode {
+	result := make(map[int]shoko.StoredEpisode, len(values))
 	for key, value := range values {
 		result[key] = value
 	}

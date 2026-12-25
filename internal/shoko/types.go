@@ -6,9 +6,6 @@
 // folders and integer image IDs; daily servers (6.x) renamed import folders to
 // managed folders and address images by UUID. The differences are normalized
 // while decoding, so the rest of the plugin sees one model.
-//
-// The crawl state stores these types as JSON without the fields it does not
-// need, so those are left out when empty.
 package shoko
 
 import (
@@ -45,14 +42,14 @@ type listResult[T any] struct {
 }
 
 type IDs struct {
-	ID            int      `json:"id,omitempty"`
+	ID            int      `json:"id"`
 	ParentSeries  int      `json:"parentSeries,omitempty"`
 	ParentGroup   int      `json:"parentGroup,omitempty"`
 	TopLevelGroup int      `json:"topLevelGroup,omitempty"`
 	AniDB         int      `json:"aniDB,omitempty"`
 	TvDB          []int    `json:"tvDB,omitempty"`
 	IMDB          []string `json:"imDB,omitempty"`
-	TMDB          TMDBIDs  `json:"tmdb,omitzero"`
+	TMDB          TMDBIDs  `json:"tmdb"`
 }
 
 type TMDBIDs struct {
@@ -69,10 +66,10 @@ type ManagedFolder struct {
 
 type Location struct {
 	ID              int    `json:"id"`
-	FileID          int    `json:"fileId,omitempty"`
+	FileID          int    `json:"fileId"`
 	ManagedFolderID int    `json:"managedFolderId"`
 	RelativePath    string `json:"relativePath"`
-	AbsolutePath    string `json:"absolutePath,omitempty"`
+	AbsolutePath    string `json:"absolutePath"`
 	IsAccessible    bool   `json:"isAccessible"`
 	// Daily Shoko groups the locations that are the same file, hard links of
 	// each other and symbolic links with the file they lead to. PrimaryID is
@@ -118,11 +115,11 @@ type EpisodeCrossReferenceIDs struct {
 	ID           *int                     `json:"id"`
 	AniDB        int                      `json:"aniDB"`
 	TMDB         TMDBIDs                  `json:"tmdb"`
-	ReleaseGroup *int                     `json:"releaseGroup,omitempty"`
-	ED2K         string                   `json:"ed2k,omitempty"`
-	FileSize     int64                    `json:"fileSize,omitempty"`
-	Percentage   CrossReferencePercentage `json:"percentage,omitzero"`
-	Source       string                   `json:"source,omitempty"`
+	ReleaseGroup *int                     `json:"releaseGroup"`
+	ED2K         string                   `json:"ed2k"`
+	FileSize     int64                    `json:"fileSize"`
+	Percentage   CrossReferencePercentage `json:"percentage"`
+	Source       string                   `json:"source"`
 }
 
 type FileCrossReference struct {
@@ -143,7 +140,7 @@ type File struct {
 	// than AniDB has these and no SeriesIDs.
 	// The plugin keeps them only for such a file; see UnmarshalJSON.
 	MetadataCrossReferences []MetadataCrossReference `json:"metadataCrossReferences,omitempty"`
-	Created                 time.Time                `json:"created,omitzero"`
+	Created                 time.Time                `json:"created"`
 	Updated                 time.Time                `json:"updated"`
 }
 
@@ -169,13 +166,6 @@ type MetadataCrossReference struct {
 	IDs []string `json:"ids"`
 }
 
-// LinkedOnlyElsewhere reports whether Shoko links the file to entries of
-// sources other than AniDB and to no AniDB episode, which the VFS, built
-// from AniDB, cannot place.
-func (f File) LinkedOnlyElsewhere() bool {
-	return len(f.SeriesIDs) == 0 && len(MetadataSources(f.MetadataCrossReferences)) > 0
-}
-
 // MetadataSources returns the sources, such as tmdb, that references name, in
 // order of first appearance.
 func MetadataSources(references []MetadataCrossReference) []string {
@@ -194,18 +184,18 @@ func MetadataSources(references []MetadataCrossReference) []string {
 }
 
 type AnimeMetadata struct {
-	ID            int    `json:"id,omitempty"`
-	AnimeID       int    `json:"animeId,omitempty"`
-	Type          string `json:"type,omitempty"`
-	EpisodeNumber int    `json:"episodeNumber,omitempty"`
-	AirDate       string `json:"airDate,omitempty"`
-	EndDate       string `json:"endDate,omitempty"`
+	ID            int    `json:"id"`
+	AnimeID       int    `json:"animeId"`
+	Type          string `json:"type"`
+	EpisodeNumber int    `json:"episodeNumber"`
+	AirDate       string `json:"airDate"`
+	EndDate       string `json:"endDate"`
 	// EpisodeCount is the number of regular episodes, sent for series.
-	EpisodeCount int     `json:"episodeCount,omitempty"`
-	Title        string  `json:"title,omitempty"`
-	Titles       []Title `json:"titles,omitempty"`
-	Rating       *Rating `json:"rating,omitempty"`
-	Restricted   bool    `json:"restricted,omitempty"`
+	EpisodeCount int     `json:"episodeCount"`
+	Title        string  `json:"title"`
+	Titles       []Title `json:"titles"`
+	Rating       *Rating `json:"rating"`
+	Restricted   bool    `json:"restricted"`
 }
 
 // Rating is a community score. AniDB series use a MaxValue of 1000 and AniDB
@@ -282,7 +272,11 @@ func (m *AnimeMetadata) AirYear() int {
 	if m == nil {
 		return 0
 	}
-	date, err := time.Parse("2006-01-02", m.AirDate)
+	return airYear(m.AirDate)
+}
+
+func airYear(airDate string) int {
+	date, err := time.Parse("2006-01-02", airDate)
 	if err != nil {
 		return 0
 	}
@@ -328,14 +322,14 @@ func (i *Image) UnmarshalJSON(data []byte) error {
 }
 
 type Images struct {
-	Posters   []Image `json:"posters,omitempty"`
-	Backdrops []Image `json:"backdrops,omitempty"`
-	Banners   []Image `json:"banners,omitempty"`
-	Logos     []Image `json:"logos,omitempty"`
-	Discs     []Image `json:"discs,omitempty"`
+	Posters   []Image `json:"posters"`
+	Backdrops []Image `json:"backdrops"`
+	Banners   []Image `json:"banners"`
+	Logos     []Image `json:"logos"`
+	Discs     []Image `json:"discs"`
 	// Thumbnails holds episode stills on stable servers. Daily servers put an
 	// episode's still in Backdrops instead.
-	Thumbnails []Image `json:"thumbnails,omitempty"`
+	Thumbnails []Image `json:"thumbnails"`
 }
 
 type GroupIDs struct {
@@ -350,21 +344,21 @@ type GroupIDs struct {
 type Group struct {
 	IDs         GroupIDs  `json:"ids"`
 	Name        string    `json:"name"`
-	SortName    string    `json:"sortName,omitempty"`
-	Description string    `json:"description,omitempty"`
-	Images      Images    `json:"images,omitzero"`
-	Created     time.Time `json:"created,omitzero"`
-	Updated     time.Time `json:"updated,omitzero"`
+	SortName    string    `json:"sortName"`
+	Description string    `json:"description"`
+	Images      Images    `json:"images"`
+	Created     time.Time `json:"created"`
+	Updated     time.Time `json:"updated"`
 }
 
 type Episode struct {
 	IDs         IDs            `json:"ids"`
-	Name        string         `json:"name,omitempty"`
-	Description string         `json:"description,omitempty"`
-	Created     time.Time      `json:"created,omitzero"`
-	Updated     time.Time      `json:"updated,omitzero"`
-	AniDB       *AnimeMetadata `json:"aniDB,omitempty"`
-	Images      Images         `json:"images,omitzero"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Created     time.Time      `json:"created"`
+	Updated     time.Time      `json:"updated"`
+	AniDB       *AnimeMetadata `json:"aniDB"`
+	Images      Images         `json:"images"`
 	// TMDB is only filled when requested with includeDataFrom=TMDB. It is kept
 	// raw and read leniently so a TMDB shape change cannot break decoding.
 	TMDB json.RawMessage `json:"tmdb,omitempty"`
@@ -375,7 +369,7 @@ type Episode struct {
 	// WatchCount is how many times the API key's user watched the episode.
 	WatchCount int `json:"watchCount,omitempty"`
 	// HasCustomName is set when a Shoko user named the episode.
-	HasCustomName bool `json:"hasCustomName,omitempty"`
+	HasCustomName bool `json:"hasCustomName"`
 }
 
 // WatchedAt returns when the API key's user last watched the episode.
@@ -439,18 +433,8 @@ type Series struct {
 	IDs         IDs            `json:"ids"`
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
-	Created     time.Time      `json:"created,omitzero"`
-	Updated     time.Time      `json:"updated,omitzero"`
+	Created     time.Time      `json:"created"`
+	Updated     time.Time      `json:"updated"`
 	AniDB       *AnimeMetadata `json:"aniDB"`
-	Images      Images         `json:"images,omitzero"`
-}
-
-// Snapshot is the graph consumed by the topology planner.
-type Snapshot struct {
-	ManagedFolders map[int]ManagedFolder
-	Files          []File
-	Groups         map[int]Group
-	GroupSeries    map[int][]int
-	Series         map[int]Series
-	Episodes       map[int]Episode
+	Images      Images         `json:"images"`
 }

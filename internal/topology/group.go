@@ -11,14 +11,14 @@ import (
 // order Shoko lists the group's series, so no ordering is decided here. Regular
 // episodes go in their series' season and everything else in season zero.
 type GroupLayout struct {
-	OrderedMembers []shoko.Series
+	OrderedMembers []shoko.StoredSeries
 	SeasonBySeries map[int]int
 }
 
 // NewGroupLayout takes members in the order Shoko returned them.
-func NewGroupLayout(members []shoko.Series) GroupLayout {
+func NewGroupLayout(members []shoko.StoredSeries) GroupLayout {
 	layout := GroupLayout{
-		OrderedMembers: append([]shoko.Series(nil), members...),
+		OrderedMembers: append([]shoko.StoredSeries(nil), members...),
 		SeasonBySeries: make(map[int]int, len(members)),
 	}
 	for index, series := range members {
@@ -31,7 +31,7 @@ func (l GroupLayout) SeasonNumber(seriesID int) int {
 	return l.SeasonBySeries[seriesID]
 }
 
-func (l GroupLayout) Position(series shoko.Series, episode shoko.Episode) (int, int) {
+func (l GroupLayout) Position(series shoko.StoredSeries, episode shoko.StoredEpisode) (int, int) {
 	season := l.SeasonBySeries[series.IDs.ID]
 	if isRegularEpisode(episode) {
 		return season, naturalNumber(episode)
@@ -41,7 +41,7 @@ func (l GroupLayout) Position(series shoko.Series, episode shoko.Episode) (int, 
 
 // EpisodeNumbers returns the coordinates of an episode of a series that belongs
 // to no group.
-func EpisodeNumbers(episode shoko.Episode) (int, int) {
+func EpisodeNumbers(episode shoko.StoredEpisode) (int, int) {
 	if isRegularEpisode(episode) {
 		return 1, naturalNumber(episode)
 	}
@@ -62,7 +62,7 @@ const (
 	seasonZeroOther       = 900
 )
 
-func specialNumber(memberIndex int, episode shoko.Episode) int {
+func specialNumber(memberIndex int, episode shoko.StoredEpisode) int {
 	offset := seasonZeroOther
 	if episode.AniDB != nil {
 		switch strings.ToLower(episode.AniDB.Type) {
@@ -79,14 +79,14 @@ func specialNumber(memberIndex int, episode shoko.Episode) int {
 	return min(memberIndex, seasonZeroMaxMember)*seasonZeroMemberBlock + offset + naturalNumber(episode)
 }
 
-func naturalNumber(episode shoko.Episode) int {
+func naturalNumber(episode shoko.StoredEpisode) int {
 	if episode.AniDB != nil && episode.AniDB.EpisodeNumber > 0 {
 		return episode.AniDB.EpisodeNumber
 	}
 	return 1
 }
 
-func isRegularEpisode(episode shoko.Episode) bool {
+func isRegularEpisode(episode shoko.StoredEpisode) bool {
 	if episode.AniDB == nil {
 		return false
 	}
@@ -100,7 +100,7 @@ func isRegularEpisode(episode shoko.Episode) bool {
 func newSnapshotGroupLayouts(snapshot shoko.Snapshot) map[int]GroupLayout {
 	layouts := make(map[int]GroupLayout, len(snapshot.GroupSeries))
 	for groupID, memberIDs := range snapshot.GroupSeries {
-		members := make([]shoko.Series, 0, len(memberIDs))
+		members := make([]shoko.StoredSeries, 0, len(memberIDs))
 		for _, seriesID := range memberIDs {
 			if series, ok := snapshot.Series[seriesID]; ok {
 				members = append(members, series)

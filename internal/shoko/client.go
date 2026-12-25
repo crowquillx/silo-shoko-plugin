@@ -643,10 +643,10 @@ func (c *Client) Snapshot(ctx context.Context, folderIDs []int) (Snapshot, error
 	}
 	result := Snapshot{
 		ManagedFolders: make(map[int]ManagedFolder),
-		Groups:         make(map[int]Group),
+		Groups:         make(map[int]StoredGroup),
 		GroupSeries:    make(map[int][]int),
-		Series:         make(map[int]Series),
-		Episodes:       make(map[int]Episode),
+		Series:         make(map[int]StoredSeries),
+		Episodes:       make(map[int]StoredEpisode),
 	}
 	for _, folder := range folders {
 		if len(folderSet) > 0 {
@@ -659,7 +659,9 @@ func (c *Client) Snapshot(ctx context.Context, folderIDs []int) (Snapshot, error
 		if err != nil {
 			return Snapshot{}, err
 		}
-		result.Files = append(result.Files, files...)
+		for _, file := range files {
+			result.Files = append(result.Files, file.Stored())
+		}
 	}
 
 	groups, groupSeries, series, episodes, err := c.FetchGraph(ctx, result.Files)
@@ -677,7 +679,7 @@ func (c *Client) Snapshot(ctx context.Context, folderIDs []int) (Snapshot, error
 // for independent series are bounded and parallel, which keeps a complete
 // production crawl inside scan_source.v1's longer host deadline without
 // creating unbounded load on Shoko.
-func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, map[int][]int, map[int]Series, map[int]Episode, error) {
+func (c *Client) FetchGraph(ctx context.Context, files []StoredFile) (map[int]StoredGroup, map[int][]int, map[int]StoredSeries, map[int]StoredEpisode, error) {
 	seriesIDs := make(map[int]struct{})
 	episodeIDs := make(map[int]struct{})
 	for _, file := range files {
@@ -693,8 +695,8 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 		}
 	}
 
-	seriesResult := make(map[int]Series, len(seriesIDs))
-	episodeResult := make(map[int]Episode)
+	seriesResult := make(map[int]StoredSeries, len(seriesIDs))
+	episodeResult := make(map[int]StoredEpisode)
 	var resultMu sync.Mutex
 	if err := c.parallel(ctx, sortedIDs(seriesIDs), func(id int) error {
 		series, err := c.Series(ctx, id)
@@ -706,10 +708,10 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 			return err
 		}
 		resultMu.Lock()
-		seriesResult[id] = series
+		seriesResult[id] = series.Stored()
 		for _, episode := range episodes {
 			if episode.IDs.ID > 0 {
-				episodeResult[episode.IDs.ID] = episode
+				episodeResult[episode.IDs.ID] = episode.Stored()
 			}
 		}
 		resultMu.Unlock()
@@ -731,7 +733,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 			return err
 		}
 		resultMu.Lock()
-		episodeResult[id] = episode
+		episodeResult[id] = episode.Stored()
 		resultMu.Unlock()
 		return nil
 	}); err != nil {
@@ -752,7 +754,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 			return err
 		}
 		resultMu.Lock()
-		seriesResult[id] = series
+		seriesResult[id] = series.Stored()
 		resultMu.Unlock()
 		return nil
 	}); err != nil {
@@ -765,7 +767,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 			groupIDs[series.IDs.ParentGroup] = struct{}{}
 		}
 	}
-	groupResult := make(map[int]Group, len(groupIDs))
+	groupResult := make(map[int]StoredGroup, len(groupIDs))
 	groupSeriesResult := make(map[int][]int, len(groupIDs))
 	if err := c.parallel(ctx, sortedIDs(groupIDs), func(id int) error {
 		group, err := c.Group(ctx, id)
@@ -780,7 +782,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 		seen := make(map[int]struct{}, len(members))
 		seriesIDs := make([]int, 0, len(members))
 		resultMu.Lock()
-		groupResult[id] = group
+		groupResult[id] = group.Stored()
 		for _, member := range members {
 			memberID := member.IDs.ID
 			if memberID < 1 {
@@ -791,7 +793,7 @@ func (c *Client) FetchGraph(ctx context.Context, files []File) (map[int]Group, m
 				seriesIDs = append(seriesIDs, memberID)
 			}
 			if _, exists := seriesResult[memberID]; !exists {
-				seriesResult[memberID] = member
+				seriesResult[memberID] = member.Stored()
 			}
 		}
 		groupSeriesResult[id] = seriesIDs

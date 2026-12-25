@@ -157,7 +157,7 @@ func (e *Engine) SnapshotData(context.Context) (shoko.Snapshot, error) {
 
 // GroupMembers returns a group's series in the order the VFS numbers its
 // seasons, and false when the last commit does not have the group.
-func (e *Engine) GroupMembers(groupID int) ([]shoko.Series, bool) {
+func (e *Engine) GroupMembers(groupID int) ([]shoko.StoredSeries, bool) {
 	view, err := e.View()
 	if err != nil {
 		return nil, false
@@ -166,7 +166,7 @@ func (e *Engine) GroupMembers(groupID int) ([]shoko.Series, bool) {
 	if !ok {
 		return nil, false
 	}
-	members := make([]shoko.Series, 0, len(memberIDs))
+	members := make([]shoko.StoredSeries, 0, len(memberIDs))
 	for _, id := range memberIDs {
 		if series, known := view.Snapshot.Series[id]; known {
 			members = append(members, series)
@@ -342,11 +342,11 @@ func (e *Engine) refresh(ctx context.Context, state *crawlState, changes Changes
 		state.Files = kept
 		for _, id := range sortedKeys(files) {
 			item := files[id]
-			if item.missing || !e.inMappedFolder(item.value) {
+			if item.missing || !e.inMappedFolder(storedFile(item.value)) {
 				continue
 			}
 			state.Files = append(state.Files, storedFile(item.value))
-			for seriesID := range fileSeriesIDs(item.value) {
+			for seriesID := range fileSeriesIDs(storedFile(item.value)) {
 				seriesToFetch[seriesID] = struct{}{}
 			}
 		}
@@ -357,7 +357,7 @@ func (e *Engine) refresh(ctx context.Context, state *crawlState, changes Changes
 
 // sweep is the reading half of Sweep.
 func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
-	listed := make(map[int]shoko.File)
+	listed := make(map[int]shoko.StoredFile)
 	order := make([]int, 0, len(state.Files))
 	for _, folderID := range e.folderIDs {
 		files, err := e.client.FilesForManagedFolder(ctx, folderID)
@@ -372,7 +372,7 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 		}
 	}
 	seriesToFetch := make(map[int]struct{})
-	touch := func(file shoko.File) {
+	touch := func(file shoko.StoredFile) {
 		for id := range fileSeriesIDs(file) {
 			seriesToFetch[id] = struct{}{}
 		}
@@ -405,13 +405,13 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 		return err
 	}
 	for _, id := range unlisted {
-		if item := confirmed[id]; !item.missing && e.inMappedFolder(item.value) {
+		if item := confirmed[id]; !item.missing && e.inMappedFolder(storedFile(item.value)) {
 			listed[id] = storedFile(item.value)
 			order = append(order, id)
-			touch(item.value)
+			touch(listed[id])
 		}
 	}
-	state.Files = make([]shoko.File, 0, len(order))
+	state.Files = make([]shoko.StoredFile, 0, len(order))
 	for _, id := range order {
 		state.Files = append(state.Files, listed[id])
 	}
@@ -443,7 +443,7 @@ func (e *Engine) sweep(ctx context.Context, state *crawlState) error {
 // sameFile reports whether two reads of a file say the same. They are compared
 // as stored, since a file from the snapshot has been through JSON, which does
 // not tell an empty list from a missing one.
-func sameFile(a, b shoko.File) bool {
+func sameFile(a, b shoko.StoredFile) bool {
 	left, leftErr := json.Marshal(a)
 	right, rightErr := json.Marshal(b)
 	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
@@ -605,7 +605,7 @@ func (e *Engine) refreshGroups(ctx context.Context, state *crawlState, ids map[i
 	return nil
 }
 
-func (e *Engine) inMappedFolder(file shoko.File) bool {
+func (e *Engine) inMappedFolder(file shoko.StoredFile) bool {
 	for _, location := range file.Locations {
 		if _, ok := e.managedFolderMap[location.ManagedFolderID]; ok {
 			return true
@@ -614,7 +614,7 @@ func (e *Engine) inMappedFolder(file shoko.File) bool {
 	return false
 }
 
-func fileSeriesIDs(file shoko.File) map[int]struct{} {
+func fileSeriesIDs(file shoko.StoredFile) map[int]struct{} {
 	ids := make(map[int]struct{})
 	for _, reference := range file.SeriesIDs {
 		if reference.SeriesID.ID != nil && *reference.SeriesID.ID > 0 {
@@ -660,7 +660,7 @@ func groupSetOf(state *crawlState) map[int]struct{} {
 func stateSnapshot(state *crawlState) shoko.Snapshot {
 	return shoko.Snapshot{
 		ManagedFolders: cloneFolders(state.ManagedFolders),
-		Files:          append([]shoko.File(nil), state.Files...),
+		Files:          append([]shoko.StoredFile(nil), state.Files...),
 		Series:         cloneSeries(state.Series),
 		Groups:         cloneGroups(state.Groups),
 		GroupSeries:    cloneGroupSeries(state.GroupSeries),
