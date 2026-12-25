@@ -104,7 +104,7 @@ Silo caches artwork in its own storage, but it only downloads artwork from publi
 
 - **Shoko Server URL** (the default) uses the Shoko Server URL. Pick it when that URL is public, or when every client can reach Shoko.
 - **Public image URL** uses another URL that serves Shoko's `/api/v3/Image/<id>` path, for example a reverse proxy in front of Shoko. Shoko serves images without an API key, so let the proxy pass only that path; the rest of Shoko's API should stay private.
-- **Copy to S3** copies each image into an S3-compatible bucket, such as Garage, MinIO or AWS, the first time Silo asks for it. Silo then gets a link signed for seven days. The endpoint must be public, and the key needs read and write access to the bucket. Nothing in Shoko needs a public address. Silo's own storage settings are not available to plugins, so the bucket and key are set here.
+- **Copy to S3** copies each image into an S3-compatible bucket, such as Garage, MinIO or AWS, the first time Silo asks for it. Silo then gets a link signed for seven days. The endpoint must be public, and the key needs read and write access to the bucket. If the key may also list the bucket, the plugin does that in the background after a start instead of checking every stored image separately. Nothing in Shoko needs a public address. Silo's own storage settings are not available to plugins, so the bucket and key are set here.
 
 In the S3 mode, an image that cannot be copied is left out until Silo asks for it again, and the error is logged. The connection test also checks that the bucket exists.
 
