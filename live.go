@@ -220,6 +220,15 @@ func (l *liveUpdates) Connected(ctx context.Context, reconnect bool) {
 	// An earlier connection that dropped before it caught up leaves that to
 	// this one.
 	reconnect = reconnect && (connection == 1 || l.caughtUp.Load())
+	if l.runtime.backgroundCrawlRunning() {
+		// The crawl may have read Shoko before a change that was missed, so a
+		// sweep follows it, from this connection or a later one.
+		l.caughtUp.Store(true)
+		if !l.waitForCrawl(ctx) || l.connects.Load() != connection {
+			return
+		}
+		reconnect = true
+	}
 	info, err := l.engine.Snapshot(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -233,10 +242,6 @@ func (l *liveUpdates) Connected(ctx context.Context, reconnect bool) {
 		return
 	case !info.Exists && !l.vfsBuilt(ctx):
 		// The VFS has never been built; the reconcile task builds it first.
-		l.caughtUp.Store(true)
-		return
-	}
-	if l.runtime.backgroundCrawlRunning() {
 		l.caughtUp.Store(true)
 		return
 	}

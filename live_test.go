@@ -722,3 +722,36 @@ func TestLiveUpdatesCheckAfterADropWhenTheVFSWasBuiltLater(t *testing.T) {
 		t.Fatalf("snapshot = %+v, %v, want one that was just checked", info, err)
 	}
 }
+
+// A crawl may be past the folder of a change that was missed while the
+// connection was down, so a check follows it.
+func TestLiveUpdatesCheckAfterACrawlThatRanDuringADrop(t *testing.T) {
+	ctx := context.Background()
+	fixture := newLiveFixture(t)
+	if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	fixture.updates.status = &liveStatus{}
+	fixture.updates.Connected(ctx, false)
+	fixture.runtime.crawlMu.Lock()
+	fixture.runtime.crawlCancel = func() {}
+	fixture.runtime.crawlMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fixture.updates.Connected(ctx, true)
+	}()
+	for fixture.updates.connects.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	fixture.mu.Lock()
+	fixture.group = 5
+	fixture.mu.Unlock()
+	fixture.runtime.crawlMu.Lock()
+	fixture.runtime.crawlCancel = nil
+	fixture.runtime.crawlMu.Unlock()
+	<-done
+	if group, ok := fixture.updates.engine.GroupMembers(5); !ok || len(group) != 1 {
+		t.Fatal("the change the crawl missed was not found")
+	}
+}
