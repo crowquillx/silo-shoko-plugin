@@ -28,9 +28,10 @@ const (
 	pageSize           = 1000
 	defaultConcurrency = 8
 
-	// fileListWorkers is how many pages of a folder's file list are read at
-	// once. Shoko goes through the whole folder for each page, so it is fewer
-	// than for other reads. Eight made a check of a large library at most a
+	// fileListWorkers is how many pages of a folder's file list, or of the
+	// list of all episodes, are read at once. Shoko goes through the whole
+	// folder, or every episode, for each page, so it is fewer than for other
+	// reads. Eight made a check of a large library at most a
 	// sixth quicker than three.
 	fileListWorkers = 3
 

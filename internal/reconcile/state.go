@@ -61,8 +61,11 @@ type crawlState struct {
 	// Skipped names the entries left out because Shoko said they are gone or
 	// hidden, and Rechecked says that the lists were read again after some
 	// were; see recheck.
-	Skipped   []string  `json:"skipped,omitempty"`
-	Rechecked bool      `json:"rechecked,omitempty"`
+	Skipped   []string `json:"skipped,omitempty"`
+	Rechecked bool     `json:"rechecked,omitempty"`
+	// ListTries counts the steps that began to read Shoko's lists; see
+	// fetchListed. A version without it reads everything by ID.
+	ListTries int       `json:"list_tries,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
