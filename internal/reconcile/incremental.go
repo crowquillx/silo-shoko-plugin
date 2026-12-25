@@ -283,9 +283,11 @@ func (e *Engine) Sweep(ctx context.Context) (Outcome, error) {
 }
 
 // update changes the snapshot with read, which reads Shoko without the VFS
-// lock held, and reconciles the VFS from it. With skipUnchanged it leaves the
-// VFS and the snapshot's contents as they are when read changed nothing.
-func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*crawlState) error) (Outcome, error) {
+// lock held, and reconciles the VFS from it. When read changed nothing, it
+// leaves the VFS and the snapshot's contents as they are. sweeping says that
+// read compares everything, so that it need not run again when it changed
+// nothing and another commit landed meanwhile.
+func (e *Engine) update(ctx context.Context, sweeping bool, read func(*crawlState) error) (Outcome, error) {
 	if e == nil || e.client == nil || e.reconciler == nil {
 		return Outcome{}, errors.New("reconcile: engine is not configured")
 	}
@@ -303,15 +305,12 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 		if err != nil {
 			return Outcome{}, err
 		}
-		var before shoko.Snapshot
-		if skipUnchanged {
-			before = stateSnapshot(state)
-		}
+		before := stateSnapshot(state)
 		state.Skipped = nil
 		if err := read(state); err != nil {
 			return Outcome{}, err
 		}
-		unchanged := skipUnchanged && sameSnapshot(before, stateSnapshot(state))
+		unchanged := sameSnapshot(before, stateSnapshot(state))
 		var outcome Outcome
 		stale := false
 		err = e.reconciler.WithExclusive(ctx, func(locked *vfs.Reconciler) error {
@@ -320,9 +319,10 @@ func (e *Engine) update(ctx context.Context, skipUnchanged bool, read func(*craw
 			}
 			path := vfs.SnapshotPath(locked.Root())
 			current, ok := stampFile(path)
-			if unchanged {
-				// What another commit wrote meanwhile stands: there is nothing
-				// here to add to it.
+			// What another commit wrote during a sweep stands: there is nothing
+			// here to add to it. A change that Shoko reported may be newer than
+			// what that commit read, so it is read again on top of it.
+			if unchanged && (sweeping || ok && current == base) {
 				if plan, settled := e.settledPlan(locked); settled && (current != base || e.confirm(path, state)) {
 					outcome = e.progress(state)
 					outcome.Complete = true
