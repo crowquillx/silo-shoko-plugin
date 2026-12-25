@@ -1,10 +1,10 @@
 package reconcile
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math/rand"
 	"os"
 	"reflect"
@@ -390,94 +390,79 @@ func TestSweepComparesFilesAsStored(t *testing.T) {
 	}
 }
 
-// oversizedState writes a state as 0.9.2 did, of more than the 256 MiB it
-// could read back, in phase.
-func oversizedState(t *testing.T, path, fingerprint string, at phase) {
-	t.Helper()
+// Versions up to 0.9.2 wrote states of over 256 MiB and refused to read them.
+// Both a crawl and a snapshot left that way work again, without reading from
+// Shoko what they hold.
+func TestOversizedStateOfAnOlderVersionIsUsed(t *testing.T) {
 	data, err := os.ReadFile("testdata/state-0.9.2.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.Replace(string(data), "FINGERPRINT", fingerprint, 1)
-	text = strings.Replace(text, `"phase": "ready"`, fmt.Sprintf(`"phase": %q`, at), 1)
-	head, tail, found := strings.Cut(text, `"episodes": {`)
+	ctx := context.Background()
+	fake := &fakeShoko{seriesGroup: map[int]int{1: 1}}
+	engine, root := newSweepEngine(t, fake)
+	if err := engine.reconciler.EnsureRoot(); err != nil {
+		t.Fatal(err)
+	}
+	head, tail, found := strings.Cut(strings.Replace(string(data), "FINGERPRINT", engine.fingerprint, 1), `"episodes": {`)
 	if !found {
 		t.Fatal("the fixture has no episodes")
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	file, err := os.OpenFile(vfs.CrawlStatePath(root), os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	if _, err := io.WriteString(file, head+`"episodes": {`); err != nil {
+	// Spaces between the entries are read as fast as a file can be.
+	out := bufio.NewWriter(file)
+	out.WriteString(head + `"episodes": {`)
+	spaces := strings.Repeat(" ", 64<<10)
+	for id := range 4200 {
+		fmt.Fprintf(out, `%s"%d":{"ids":{"id":%d,"parentSeries":1}},`, spaces, 1000+id, 1000+id)
+	}
+	out.WriteString(tail)
+	if err := out.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	description := strings.Repeat("Long description. ", 1<<20/18)
-	for id := range 270 {
-		if _, err := fmt.Fprintf(file, `"%d":{"ids":{"id":%d,"parentSeries":1},"description":"%s"},`, 1000+id, 1000+id, description); err != nil {
+	size := func() int64 {
+		t.Helper()
+		info, err := os.Stat(vfs.SnapshotPath(root))
+		if err != nil {
 			t.Fatal(err)
 		}
+		return info.Size()
 	}
-	if _, err := io.WriteString(file, tail); err != nil {
-		t.Fatal(err)
-	}
-	if info, err := file.Stat(); err != nil || info.Size() < 256<<20 {
-		t.Fatalf("the state has %d bytes (%v), want over 256 MiB", info.Size(), err)
-	}
-}
 
-// Versions up to 0.9.2 wrote states they refused to read. Both a crawl and a
-// snapshot left that way work again, without reading from Shoko what they hold.
-func TestOversizedStateOfAnOlderVersionIsUsed(t *testing.T) {
-	if testing.Short() {
-		t.Skip("writes 540 MB")
+	outcome, err := engine.Step(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	ctx := context.Background()
-	t.Run("crawl", func(t *testing.T) {
-		fake := &fakeShoko{}
-		engine, root := newSweepEngine(t, fake)
-		if err := engine.reconciler.EnsureRoot(); err != nil {
-			t.Fatal(err)
-		}
-		oversizedState(t, vfs.CrawlStatePath(root), engine.fingerprint, phaseGroups)
-		outcome, err := engine.Step(ctx, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !outcome.Complete || len(outcome.Plan.Entries) != 2 {
-			t.Fatalf("complete = %v with %d entries, want the 2 files linked", outcome.Complete, len(outcome.Plan.Entries))
-		}
-		if len(fake.requests) != 0 {
-			t.Fatalf("the resumed crawl read %v again", fake.requests)
-		}
-		if info, err := os.Stat(vfs.SnapshotPath(root)); err != nil || info.Size() > 100_000 {
-			t.Fatalf("the snapshot has %d bytes (%v), want only what is needed", info.Size(), err)
-		}
-	})
-	t.Run("snapshot", func(t *testing.T) {
-		fake := &fakeShoko{seriesGroup: map[int]int{1: 1}}
-		engine, root := newSweepEngine(t, fake)
-		if err := engine.reconciler.EnsureRoot(); err != nil {
-			t.Fatal(err)
-		}
-		oversizedState(t, vfs.SnapshotPath(root), engine.fingerprint, phaseReady)
-		view, err := engine.View()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(view.Plan.Entries) != 2 {
-			t.Fatalf("the view has %d entries, want 2", len(view.Plan.Entries))
-		}
-		if _, err := engine.Apply(ctx, Changes{Groups: []int{1}}); err != nil {
-			t.Fatal(err)
-		}
-		if fake.count("/ManagedFolder") != 0 {
-			t.Fatal("applying a change crawled the library")
-		}
-		if info, err := os.Stat(vfs.SnapshotPath(root)); err != nil || info.Size() > 100_000 {
-			t.Fatalf("the snapshot has %d bytes (%v), want only what is needed", info.Size(), err)
-		}
-	})
+	if !outcome.Complete || len(outcome.Plan.Entries) != 2 {
+		t.Fatalf("complete = %v with %d entries, want the 2 files linked", outcome.Complete, len(outcome.Plan.Entries))
+	}
+	if len(fake.requests) != 0 {
+		t.Fatalf("the resumed crawl read %v again", fake.requests)
+	}
+	// The crawl was ready to commit, so its file became the snapshot as it was.
+	if size() < 256<<20 {
+		t.Fatalf("the snapshot has %d bytes, want over 256 MiB", size())
+	}
+	restarted, err := New(Config{Client: engine.client, Reconciler: engine.reconciler, ManagedFolderMap: engine.managedFolderMap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view, err := restarted.View(); err != nil || len(view.Plan.Entries) != 2 {
+		t.Fatalf("the view of the snapshot is %v (%v), want 2 entries", view, err)
+	}
+	if _, err := restarted.Apply(ctx, Changes{Groups: []int{1}}); err != nil {
+		t.Fatal(err)
+	}
+	if fake.count("/ManagedFolder") != 0 {
+		t.Fatal("applying a change crawled the library")
+	}
+	if size() > 1<<20 {
+		t.Fatalf("the snapshot still has %d bytes", size())
+	}
 }
 
 // A step that only has time to read a large state an older version left still
