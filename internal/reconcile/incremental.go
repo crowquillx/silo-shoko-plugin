@@ -58,6 +58,9 @@ type SnapshotInfo struct {
 	// CommittedAt is when the snapshot was last committed to the VFS, or last
 	// found to match Shoko by a sweep.
 	CommittedAt time.Time
+	// CrawledAt is when the last full crawl started, if it had the same
+	// Config.Source as this engine, and zero otherwise.
+	CrawledAt time.Time
 }
 
 // View is the snapshot of the last commit with the plan built from it. It is
@@ -68,6 +71,8 @@ type View struct {
 	// CommittedAt is when the snapshot was last committed to the VFS, or last
 	// found to match Shoko by a sweep.
 	CommittedAt time.Time
+	// crawledAt is SnapshotInfo.CrawledAt.
+	crawledAt time.Time
 }
 
 // View returns the snapshot behind the last commit and its plan. It fails
@@ -113,7 +118,7 @@ func (e *Engine) View() (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.view = &View{Snapshot: snapshot, Plan: plan, CommittedAt: time.Unix(0, stamp.modified)}
+	e.view = &View{Snapshot: snapshot, Plan: plan, CommittedAt: time.Unix(0, stamp.modified), crawledAt: e.crawledAt(state)}
 	e.viewStamp, e.viewManifest = stamp, fileStamp{}
 	return e.view, nil
 }
@@ -125,7 +130,7 @@ func (e *Engine) rememberView(locked *vfs.Reconciler, state *crawlState, plan to
 	if !ok {
 		return
 	}
-	view := &View{Snapshot: stateSnapshot(state), Plan: plan, CommittedAt: time.Unix(0, stamp.modified)}
+	view := &View{Snapshot: stateSnapshot(state), Plan: plan, CommittedAt: time.Unix(0, stamp.modified), crawledAt: e.crawledAt(state)}
 	var manifest fileStamp
 	if len(result.Failures) == 0 && (result.Themes == nil || len(result.Themes.Failures) == 0) {
 		manifest, _ = stampFile(vfs.ManifestPath(locked.Root()))
@@ -188,7 +193,14 @@ func (e *Engine) Snapshot(context.Context) (SnapshotInfo, error) {
 	if err != nil {
 		return SnapshotInfo{}, err
 	}
-	return SnapshotInfo{Exists: true, CommittedAt: view.CommittedAt}, nil
+	return SnapshotInfo{Exists: true, CommittedAt: view.CommittedAt, CrawledAt: view.crawledAt}, nil
+}
+
+func (e *Engine) crawledAt(state *crawlState) time.Time {
+	if e.source == "" || state.Source != e.source {
+		return time.Time{}
+	}
+	return state.CrawledAt
 }
 
 // SnapshotData returns the Shoko data behind the last commit, which must not
