@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	publicmanifest "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/manifest"
@@ -797,6 +798,40 @@ func TestGroupShowKeepsGroupPosterWithoutSeasonPosters(t *testing.T) {
 				t.Fatalf("show poster = %q, want the group poster", got)
 			}
 		})
+	}
+}
+
+// A failed lookup keeps the posters read before it.
+func TestSeasonPostersSurviveAFailedLookup(t *testing.T) {
+	down := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if down {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintf(w, `{"shows":[{"groupId":5,"imageId":%q}]}`, seasonPostersShowPoster)
+	}))
+	defer server.Close()
+	runtime := &runtimeServer{}
+	newClient := func() *shoko.Client {
+		client, err := shoko.NewClient(shoko.Config{BaseURL: server.URL, APIKey: "key"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+	client, want := newClient(), "shoko://image/"+seasonPostersShowPoster
+	if got := runtime.showPoster(context.Background(), client, 5); got != want {
+		t.Fatalf("show poster = %q, want %q", got, want)
+	}
+	down = true
+	runtime.postersFetched = time.Now().Add(-showPosterTTL)
+	if got := runtime.showPoster(context.Background(), client, 5); got != want {
+		t.Fatalf("show poster after a failed lookup = %q, want %q", got, want)
+	}
+	// Another server's posters are of no use.
+	if got := runtime.showPoster(context.Background(), newClient(), 5); got != "" {
+		t.Fatalf("show poster for another client = %q, want none", got)
 	}
 }
 

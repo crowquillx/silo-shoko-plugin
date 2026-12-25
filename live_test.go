@@ -755,3 +755,20 @@ func TestLiveUpdatesCheckAfterACrawlThatRanDuringADrop(t *testing.T) {
 		t.Fatal("the change the crawl missed was not found")
 	}
 }
+
+// A poster change found while the VFS cannot be described is not forgotten.
+func TestPosterChangeWaitsForTheSnapshot(t *testing.T) {
+	ctx := context.Background()
+	fixture := newLiveFixture(t)
+	before, after := map[int]shoko.ShowPoster{}, map[int]shoko.ShowPoster{3: {Show: "new"}}
+	if fixture.updates.refreshPosters(ctx, before, after) {
+		t.Fatal("a change was dealt with before there was a snapshot")
+	}
+	if _, err := fixture.updates.engine.Step(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !fixture.updates.refreshPosters(ctx, before, after) {
+		t.Fatal("the change was not dealt with")
+	}
+	fixture.waitForRefreshes(t, 1)
+}

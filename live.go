@@ -836,25 +836,8 @@ func (l *liveUpdates) watchShowPosters(ctx context.Context) {
 			return
 		case err != nil:
 			logf("shokoanime: could not check Season Posters for changes: %v", err)
-		case last == nil:
+		case last == nil || l.refreshPosters(ctx, last, posters):
 			last = posters
-		default:
-			changed := changedGroups(last, posters)
-			last = posters
-			if len(changed) > 0 {
-				// Show metadata reads the cached list, which would
-				// otherwise hand Silo's refresh the old poster.
-				l.runtime.setShowPosters(l.client, posters)
-				if shows, err := l.describeShows(ctx); err == nil {
-					markers := make([]string, 0, len(changed))
-					for _, groupID := range changed {
-						if marker, ok := shows.byGroup[groupID]; ok {
-							markers = append(markers, marker)
-						}
-					}
-					l.queueRefreshes(shows, markers)
-				}
-			}
 		}
 		select {
 		case <-ctx.Done():
@@ -862,6 +845,31 @@ func (l *liveUpdates) watchShowPosters(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// refreshPosters queues a refresh of the shows whose posters differ between two
+// lists. It reports false when the shows in the VFS cannot be told right now, so
+// that the change is found again at the next check.
+func (l *liveUpdates) refreshPosters(ctx context.Context, before, after map[int]shoko.ShowPoster) bool {
+	changed := changedGroups(before, after)
+	if len(changed) == 0 {
+		return true
+	}
+	// Show metadata reads the cached list, which would otherwise hand Silo's
+	// refresh the old poster.
+	l.runtime.setShowPosters(l.client, after)
+	shows, err := l.describeShows(ctx)
+	if err != nil {
+		return false
+	}
+	markers := make([]string, 0, len(changed))
+	for _, groupID := range changed {
+		if marker, ok := shows.byGroup[groupID]; ok {
+			markers = append(markers, marker)
+		}
+	}
+	l.queueRefreshes(shows, markers)
+	return true
 }
 
 // changedGroups returns the groups whose show or specials poster was added,

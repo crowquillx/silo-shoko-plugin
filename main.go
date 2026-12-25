@@ -112,7 +112,8 @@ const showPosterTTL = 10 * time.Minute
 
 // showPoster returns the opaque path of the poster chosen for a group with the
 // Season Posters Shoko plugin, or "" when there is none. A failed lookup is
-// logged and treated as none, so show metadata never depends on that plugin.
+// logged and keeps the last list read, or none, so show metadata never depends
+// on that plugin.
 func (s *runtimeServer) showPoster(ctx context.Context, client *shoko.Client, groupID int) string {
 	return seasonPostersPath(s.seasonPosters(ctx, client, groupID).Show)
 }
@@ -136,8 +137,11 @@ func (s *runtimeServer) seasonPosters(ctx context.Context, client *shoko.Client,
 			if ctx.Err() != nil {
 				return shoko.ShowPoster{}
 			}
-			fmt.Fprintf(os.Stderr, "shokoanime: using group posters, Season Posters lookup failed: %v\n", err)
 			posters = nil
+			if s.postersClient == client {
+				posters = s.posters
+			}
+			fmt.Fprintf(os.Stderr, "shokoanime: Season Posters lookup failed, using the %d choices already known: %v\n", len(posters), err)
 		}
 		s.posters, s.postersClient, s.postersFetched = posters, client, now
 	}
