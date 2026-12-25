@@ -258,6 +258,7 @@ func (l *liveUpdates) sweep(ctx context.Context) bool {
 	}
 	logReconcileFailures(outcome.Result)
 	if count := changedLinks(outcome.Result); count > 0 {
+		logSkipped(outcome)
 		logf("shokoanime: checked the VFS against Shoko: %d links changed", count)
 	}
 	if moved := movedSeries(outcome); l.queue != nil && len(moved) > 0 {
@@ -456,6 +457,7 @@ func (l *liveUpdates) applyVFS(ctx context.Context, changes reconcile.Changes) (
 		case err == nil:
 			logReconcileFailures(outcome.Result)
 			if count := changedLinks(outcome.Result); count > 0 {
+				logSkipped(outcome)
 				logf("shokoanime: applied Shoko changes (%d files, %d series, %d groups): %d links changed", len(changes.Files), len(changes.Series), len(changes.Groups), count)
 			}
 			return movedSeries(outcome), true

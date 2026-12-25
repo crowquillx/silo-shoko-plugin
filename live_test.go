@@ -80,7 +80,7 @@ func newLiveFixture(t *testing.T) *liveFixture {
 			group := fixture.group
 			fixture.mu.Unlock()
 			if r.URL.Path != fmt.Sprintf("/api/v3/Group/%d", group) {
-				http.NotFound(w, r)
+				http.Error(w, "No Shoko entry for the given ID", http.StatusNotFound)
 				return
 			}
 			name := map[int]string{3: "Show", 5: "Franchise"}[group]
@@ -99,7 +99,7 @@ func newLiveFixture(t *testing.T) *liveFixture {
 			fmt.Fprint(w, fixture.posters)
 			fixture.mu.Unlock()
 		default:
-			http.NotFound(w, r)
+			http.Error(w, "No Shoko entry for the given ID", http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(shokoServer.Close)

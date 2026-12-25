@@ -464,6 +464,25 @@ func IsHidden(err error) bool {
 	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusForbidden
 }
 
+// IsGone reports whether err is Shoko saying, in its own words, that it does not
+// have an entry or does not show it to the API key's user. The status alone
+// cannot tell: a reverse proxy or a ban tool in front of Shoko answers 403 or
+// 404 to anything, and taking that for an answer about the entry would empty
+// the VFS.
+func IsGone(err error) bool {
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	switch httpErr.StatusCode {
+	case http.StatusNotFound:
+		return strings.Contains(httpErr.Detail, "No ") && strings.Contains(httpErr.Detail, " entry for the given ")
+	case http.StatusForbidden:
+		return strings.Contains(httpErr.Detail, "Accessing ") && strings.Contains(httpErr.Detail, " is not allowed for the current user")
+	}
+	return false
+}
+
 // IsUnreachable reports whether err is a request that got no complete reply: a
 // refused or dropped connection, or a timeout. Any reply Shoko finished, such
 // as an error status or a body the client cannot decode, is not one.

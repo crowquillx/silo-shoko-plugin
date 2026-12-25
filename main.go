@@ -311,6 +311,7 @@ func runCrawlToCompletion(ctx context.Context, engine *reconcile.Engine) error {
 		}
 		if outcome.Complete {
 			logReconcileFailures(outcome.Result)
+			logSkipped(outcome)
 			return nil
 		}
 		select {
@@ -318,6 +319,14 @@ func runCrawlToCompletion(ctx context.Context, engine *reconcile.Engine) error {
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+// logSkipped names what a reconcile left out because Shoko said it is gone or
+// hidden from the API key's user, up to a few.
+func logSkipped(outcome reconcile.Outcome) {
+	if count := len(outcome.Skipped); count > 0 {
+		logf("shokoanime: left out %d entries that Shoko no longer has or does not show to the API key's user: %s", count, strings.Join(outcome.Skipped[:min(count, 10)], ", "))
 	}
 }
 

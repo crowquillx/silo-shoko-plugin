@@ -75,8 +75,11 @@ type Outcome struct {
 	FilesFetched    int
 	SeriesFetched   int
 	EpisodesFetched int
-	Plan            topology.Plan
-	Result          vfs.Result
+	// Skipped names the series, groups and episodes left out because Shoko said
+	// it does not have them or does not show them to the API key's user.
+	Skipped []string
+	Plan    topology.Plan
+	Result  vfs.Result
 }
 
 func New(cfg Config) (*Engine, error) {
@@ -215,6 +218,14 @@ func (e *Engine) Step(ctx context.Context, budget time.Duration) (Outcome, error
 			case phaseEpisodes:
 				fetch = e.fetchEpisodes
 			case phaseReady:
+				if len(state.Skipped) > 0 && !state.Rechecked {
+					e.recheck(state)
+					dirty = true
+					if err := persist(); err != nil {
+						return err
+					}
+					continue
+				}
 				// Do not begin a large filesystem commit at the tail end of a
 				// scheduled-task budget. The commit does not stop at the budget,
 				// so the background crawl, which has no deadline, picks it up.
@@ -391,8 +402,10 @@ func (e *Engine) prepareGraph(state *crawlState) {
 	}
 	state.SeriesIDs = sortedSet(seriesSet)
 	state.EpisodeIDs = sortedSet(episodeSet)
-	state.SeriesDone = make(map[int]bool, len(state.SeriesIDs))
-	state.EpisodeDone = make(map[int]bool, len(state.EpisodeIDs))
+	if !state.Rechecked {
+		state.SeriesDone = make(map[int]bool, len(state.SeriesIDs))
+		state.EpisodeDone = make(map[int]bool, len(state.EpisodeIDs))
+	}
 	state.Phase = phaseSeries
 }
 
@@ -427,6 +440,7 @@ func (e *Engine) fetchSeries(ctx context.Context, state *crawlState) error {
 		}
 		state.SeriesDone[item.id] = true
 		if item.missing {
+			state.skip("series", item.id)
 			continue
 		}
 		state.Series[item.id] = storedSeries(item.series)
@@ -506,6 +520,7 @@ func (e *Engine) fetchGroups(ctx context.Context, state *crawlState) error {
 		}
 		if item.missing {
 			state.GroupDone[item.id] = true
+			state.skip("group", item.id)
 			continue
 		}
 		state.Groups[item.id] = storedGroup(item.group)
@@ -568,14 +583,6 @@ func (e *Engine) fetchSeriesBatch(ctx context.Context, ids []int) []seriesFetch 
 	})
 	sort.Slice(resultList, func(i, j int) bool { return resultList[i].id < resultList[j].id })
 	return resultList
-}
-
-// isMissing reports whether err means that Shoko has no such entry, or none the
-// API key's user may see. The crawl leaves the entry out, as an incremental
-// update does: the file list it came from is saved, so failing would ask for
-// the same entry again on every later step.
-func isMissing(err error) bool {
-	return shoko.IsNotFound(err) || shoko.IsHidden(err)
 }
 
 // lookUp calls fetch for ids in order, starting the next one as soon as one of
@@ -655,6 +662,7 @@ func (e *Engine) fetchEpisodes(ctx context.Context, state *crawlState) error {
 		}
 		state.EpisodeDone[item.id] = true
 		if item.missing {
+			state.skip("episode", item.id)
 			continue
 		}
 		state.Episodes[item.id] = storedEpisode(item.episode)
@@ -692,6 +700,9 @@ func (e *Engine) commit(ctx context.Context, locked *vfs.Reconciler, state *craw
 		ManagedFolderMap: e.managedFolderMap,
 	})
 	if err != nil {
+		return topology.Plan{}, vfs.Result{}, err
+	}
+	if err := checkLoss(locked, state, plan); err != nil {
 		return topology.Plan{}, vfs.Result{}, err
 	}
 	result, err := locked.ReconcileLockedWith(ctx, plan, false, vfs.ReconcileOptions{TrustUnchanged: incremental})
@@ -743,6 +754,7 @@ func (e *Engine) progress(state *crawlState) Outcome {
 		FilesFetched:    len(state.Files),
 		SeriesFetched:   countDone(state.SeriesDone),
 		EpisodesFetched: countDone(state.EpisodeDone),
+		Skipped:         state.Skipped,
 	}
 }
 

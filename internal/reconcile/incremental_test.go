@@ -80,6 +80,9 @@ type fakeShoko struct {
 	airDates map[int]string
 	// seriesNames overrides a series' name, which is Series <id> by default.
 	seriesNames map[int]string
+	// refuse, if set, answers a request itself when it returns a status, as a
+	// proxy in front of Shoko does.
+	refuse func(path string) (status int, body string)
 }
 
 type fakeFile struct {
@@ -118,7 +121,15 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 	if f.onRequest != nil {
 		f.onRequest()
 	}
+	if f.refuse != nil {
+		if status, body := f.refuse(path); status != 0 {
+			w.WriteHeader(status)
+			fmt.Fprint(w, body)
+			return
+		}
+	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	gone := func() { http.Error(w, "No "+parts[0]+" entry for the given ID", http.StatusNotFound) }
 	id := 0
 	if len(parts) > 1 {
 		id, _ = strconv.Atoi(parts[1])
@@ -161,7 +172,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 		write(map[string]any{"total": total, "list": list})
 	case parts[0] == "File" && len(parts) == 2:
 		if _, ok := f.files[id]; !ok {
-			http.NotFound(w, r)
+			gone()
 			return
 		}
 		if f.hiddenSeries[f.files[id].series] {
@@ -211,7 +222,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 	case parts[0] == "Series" && len(parts) == 2:
 		group, ok := f.seriesGroup[id]
 		if !ok {
-			http.NotFound(w, r)
+			gone()
 			return
 		}
 		if f.hiddenSeries[id] {
@@ -229,7 +240,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 		write(map[string]any{"total": len(list), "list": list})
 	case parts[0] == "Episode" && len(parts) == 2:
 		if _, ok := f.episodes[id]; !ok {
-			http.NotFound(w, r)
+			gone()
 			return
 		}
 		write(f.episodeJSON(id))
@@ -248,7 +259,7 @@ func (f *fakeShoko) handler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(members) == 0 {
-			http.NotFound(w, r)
+			gone()
 			return
 		}
 		if len(parts) == 3 && parts[2] == "Series" {
