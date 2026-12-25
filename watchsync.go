@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	"github.com/crowquillx/silo-shoko-plugin/internal/identity"
@@ -46,6 +48,9 @@ type watchSyncServer struct {
 	// httpClient sends the Shoko and Silo requests. Nil uses each client's
 	// default.
 	httpClient *http.Client
+
+	// plays is what finished plays did in Shoko, for when Silo sends one again.
+	plays playMarks
 }
 
 func (s *watchSyncServer) ExchangeAPIKey(ctx context.Context, req *pluginv1.WatchSyncExchangeAPIKeyRequest) (*pluginv1.WatchSyncCredentialResponse, error) {
@@ -135,7 +140,8 @@ func (s *watchSyncServer) ApplyEvents(ctx context.Context, req *pluginv1.WatchSy
 	watched := make(map[int]bool)
 	reach := &shokoReach{}
 	for _, event := range req.GetEvents() {
-		result := applyWatchEvent(ctx, silo, shokoClient, reach, watched, event)
+		play := finishedPlay{&s.plays, credentials.GetAccessToken() + "\n" + attributes[siloProfileIDKey], event.GetEventId()}
+		result := applyWatchEvent(ctx, silo, shokoClient, reach, watched, play, event)
 		if fault := result.GetFault(); fault.GetCode() == pluginv1.WatchSyncFaultCode_WATCH_SYNC_FAULT_CODE_INVALID_CREDENTIAL {
 			// A rejected key fails every event. Reporting it for the whole
 			// batch makes Silo keep the events and ask for a reconnect.
@@ -276,6 +282,58 @@ func (r *shokoReach) try(request func() error) error {
 	return err
 }
 
+// playMemory is how long a finished play's marks are remembered, which is far
+// longer than Silo keeps sending the play again.
+const playMemory = 24 * time.Hour
+
+// playMarks remembers which episodes each finished play marked or tried to mark.
+// Shoko counts every mark as another watch, so a play Silo sends again, because
+// it failed partway or its result was lost, must not repeat them.
+type playMarks struct {
+	mu    sync.Mutex
+	marks map[playMark]markState
+}
+
+type playMark struct {
+	connection, eventID string
+	episodeID           int
+}
+
+type markState struct {
+	// tried is when the mark was first sent, and done whether it took effect.
+	tried time.Time
+	done  bool
+}
+
+// finishedPlay is one event of one connection in playMarks.
+type finishedPlay struct {
+	plays               *playMarks
+	connection, eventID string
+}
+
+func (p finishedPlay) mark(episodeID int) markState {
+	p.plays.mu.Lock()
+	defer p.plays.mu.Unlock()
+	return p.plays.marks[playMark{p.connection, p.eventID, episodeID}]
+}
+
+func (p finishedPlay) remember(episodeID int, state markState) {
+	if p.eventID == "" {
+		return
+	}
+	p.plays.mu.Lock()
+	defer p.plays.mu.Unlock()
+	if p.plays.marks == nil {
+		p.plays.marks = make(map[playMark]markState)
+	}
+	for key, old := range p.plays.marks {
+		if time.Since(old.tried) > playMemory {
+			delete(p.plays.marks, key)
+		}
+	}
+	p.plays.marks[playMark{p.connection, p.eventID, episodeID}] = state
+}
+
 // applyWatchEvent marks the Shoko episodes behind a finished play watched.
 // Every other event is acknowledged without a change.
 func applyWatchEvent(
@@ -284,6 +342,7 @@ func applyWatchEvent(
 	shokoClient func() (*shoko.Client, *pluginv1.WatchSyncFault),
 	reach *shokoReach,
 	watched map[int]bool,
+	play finishedPlay,
 	event *pluginv1.WatchSyncEvent,
 ) *pluginv1.WatchSyncApplyResult {
 	result := &pluginv1.WatchSyncApplyResult{
@@ -297,7 +356,7 @@ func applyWatchEvent(
 	}
 	switch event.GetOperation() {
 	case pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_SCROBBLE_STOP:
-		return applyFinishedPlay(ctx, silo, shokoClient, reach, watched, event, result)
+		return applyFinishedPlay(ctx, silo, shokoClient, reach, watched, play, event, result)
 	case pluginv1.WatchSyncOperation_WATCH_SYNC_OPERATION_MARK_WATCHED:
 		return applyExportedPlay(ctx, silo, shokoClient, reach, watched, event, result)
 	}
@@ -305,13 +364,15 @@ func applyWatchEvent(
 }
 
 // applyFinishedPlay marks the item's Shoko episodes watched when a play in
-// Silo finishes. Each finished play counts, so a rewatch is recorded too.
+// Silo finishes. Each finished play counts, so a rewatch is recorded too, but a
+// play Silo sends again counts once.
 func applyFinishedPlay(
 	ctx context.Context,
 	silo *silocatalog.Client,
 	shokoClient func() (*shoko.Client, *pluginv1.WatchSyncFault),
 	reach *shokoReach,
 	watched map[int]bool,
+	play finishedPlay,
 	event *pluginv1.WatchSyncEvent,
 	result *pluginv1.WatchSyncApplyResult,
 ) *pluginv1.WatchSyncApplyResult {
@@ -338,7 +399,7 @@ func applyFinishedPlay(
 		// Not a Shoko VFS item, such as a play from another library.
 		return result
 	}
-	return markEpisodes(ctx, shokoClient, reach, watched, episodes, false, result)
+	return markEpisodes(ctx, shokoClient, reach, watched, episodes, &play, result)
 }
 
 // applyExportedPlay marks the item's Shoko episodes watched for a play in the
@@ -377,19 +438,20 @@ func applyExportedPlay(
 			SafeMessage: "the item is not from the Shoko VFS",
 		})
 	}
-	return markEpisodes(ctx, shokoClient, reach, watched, episodes, true, result)
+	return markEpisodes(ctx, shokoClient, reach, watched, episodes, nil, result)
 }
 
 // markEpisodes marks episodes watched in Shoko. watched remembers, for one
-// batch, the episodes known to be watched; with skipWatched, those and any
-// Shoko already has watched are left alone.
+// batch, the episodes known to be watched; without a finished play, those and
+// any Shoko already has watched are left alone. With one, every episode is
+// marked once for that play.
 func markEpisodes(
 	ctx context.Context,
 	shokoClient func() (*shoko.Client, *pluginv1.WatchSyncFault),
 	reach *shokoReach,
 	watched map[int]bool,
 	episodes []int,
-	skipWatched bool,
+	play *finishedPlay,
 	result *pluginv1.WatchSyncApplyResult,
 ) *pluginv1.WatchSyncApplyResult {
 	client, fault := shokoClient()
@@ -398,7 +460,8 @@ func markEpisodes(
 	}
 	marked := false
 	for _, episodeID := range episodes {
-		if skipWatched {
+		var mark markState
+		if play == nil {
 			known, ok := watched[episodeID]
 			if !ok {
 				err := reach.try(func() (err error) {
@@ -413,9 +476,42 @@ func markEpisodes(
 			if known {
 				continue
 			}
+		} else if mark = play.mark(episodeID); !mark.tried.IsZero() {
+			if !mark.done {
+				// Shoko may have marked the episode before its reply was lost.
+				var episode shoko.Episode
+				err := reach.try(func() (err error) {
+					episode, err = client.Episode(ctx, episodeID)
+					return err
+				})
+				if err != nil {
+					return faultResult(result, episodeFault(episodeID, err, "read"))
+				}
+				watchedAt, ok := episode.WatchedAt()
+				mark.done = ok && !watchedAt.Before(mark.tried.Truncate(time.Second))
+			}
+			if mark.done {
+				play.remember(episodeID, mark)
+				watched[episodeID] = true
+				marked = true
+				continue
+			}
 		}
-		if err := reach.try(func() error { return client.MarkEpisodeWatched(ctx, episodeID) }); err != nil {
+		err := reach.try(func() error {
+			if play != nil {
+				if mark.tried.IsZero() {
+					mark.tried = time.Now()
+				}
+				play.remember(episodeID, mark)
+			}
+			return client.MarkEpisodeWatched(ctx, episodeID)
+		})
+		if err != nil {
 			return faultResult(result, episodeFault(episodeID, err, "mark"))
+		}
+		if play != nil {
+			mark.done = true
+			play.remember(episodeID, mark)
 		}
 		watched[episodeID] = true
 		marked = true
