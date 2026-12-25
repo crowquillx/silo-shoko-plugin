@@ -18,8 +18,10 @@ func isMissing(err error) bool {
 }
 
 func (s *crawlState) skip(kind string, id int) {
-	s.Skipped = append(s.Skipped, fmt.Sprintf("%s %d", kind, id))
+	s.Skipped = append(s.Skipped, skippedEntry(kind, id))
 }
+
+func skippedEntry(kind string, id int) string { return fmt.Sprintf("%s %d", kind, id) }
 
 // recheck sends a crawl that left entries out back to read the folders and
 // file lists again, which may have been saved long ago, and then those entries.
@@ -47,46 +49,82 @@ func (e *Engine) recheck(state *crawlState) {
 	}
 }
 
+// maxLostShows is how many series may lose their links at once, whatever the
+// size of the library, to entries that Shoko lists but does not return.
+const maxLostShows = 2
+
 // checkLoss fails when leaving out the skipped entries would take the links of
-// more than a few shows whose files Shoko still lists, or of all of them. The
+// more than a few series whose files Shoko still lists, or of all of them. The
 // lists and the lookups then contradict each other, which a server that is
 // starting up or that lost its data can cause, and the VFS is kept as it is.
-// Files that Shoko no longer lists do not count: those shows were removed.
-// The caller holds the VFS lock.
+// Files that Shoko no longer lists do not count, as those shows were removed,
+// unless it lists no files at all. The caller holds the VFS lock.
 func checkLoss(locked *vfs.Reconciler, state *crawlState, plan topology.Plan) error {
-	if len(state.Skipped) == 0 {
+	if len(state.Skipped) == 0 && len(state.Files) > 0 {
 		return nil
 	}
-	keys, err := locked.LinkKeysLocked()
+	links, err := locked.LinksLocked()
 	if err != nil {
 		return err
 	}
-	had, planned := make(map[int]int), make(map[int]int)
-	for _, key := range keys {
-		had[topology.KeyFileID(key)]++
-	}
-	for _, entry := range plan.Entries {
-		// Without its group, a season would move to a folder of its own.
-		if entry.ShokoGroupID != 0 || state.Series[entry.ShokoSeriesID].IDs.ParentGroup == 0 {
-			planned[entry.ShokoFileID]++
+	if len(state.Files) == 0 {
+		had := make(map[int]struct{})
+		for _, path := range links {
+			had[topology.PathSeriesID(path)] = struct{}{}
 		}
+		if len(had) <= maxLostShows {
+			return nil
+		}
+		return fmt.Errorf("reconcile: Shoko lists no files, which would empty the VFS of %d series, so it is left as it is; check that Shoko has its data and that its folders are the ones in the managed-folder map. "+acceptLoss, len(had))
+	}
+	skipped := make(map[string]bool, len(state.Skipped))
+	for _, entry := range state.Skipped {
+		skipped[entry] = true
+	}
+	files := make(map[int]shoko.File, len(state.Files))
+	for _, file := range state.Files {
+		files[file.ID] = file
+	}
+	planned := make(map[string]topology.Entry, len(plan.Entries))
+	for _, entry := range plan.Entries {
+		planned[entry.StableKey] = entry
 	}
 	all, lost := make(map[int]struct{}), make(map[int]struct{})
-	for _, file := range state.Files {
-		if had[file.ID] == 0 {
+	for key, path := range links {
+		fileID, episodeID := topology.KeyIDs(key)
+		file, listed := files[fileID]
+		if !listed {
 			continue
 		}
-		for id := range fileSeriesIDs(file) {
-			all[id] = struct{}{}
-			if planned[file.ID] < had[file.ID] {
-				lost[id] = struct{}{}
-			}
+		seriesID := topology.PathSeriesID(path)
+		all[seriesID] = struct{}{}
+		// Without its group, a season moves to a folder of its own. One that
+		// already is in such a folder has nothing more to lose.
+		if entry, kept := planned[key]; kept && (entry.ShokoGroupID != 0 || !topology.PathHasGroup(path)) {
+			continue
+		}
+		if skipped[skippedEntry("episode", episodeID)] || explainsLoss(state, skipped, seriesID, file) {
+			lost[seriesID] = struct{}{}
 		}
 	}
-	emptied := len(plan.Entries) == 0 && len(state.Files) > 0
-	if !emptied && (len(lost) == 0 || len(lost) < len(all) && len(lost) <= max(2, len(all)/10)) {
+	if len(plan.Entries) > 0 && (len(lost) == 0 || len(lost) < len(all) && len(lost) <= max(maxLostShows, len(all)/10)) {
 		return nil
 	}
 	first := state.Skipped[:min(len(state.Skipped), 5)]
-	return fmt.Errorf("reconcile: Shoko lists files of shows that it then does not return (such as %s), which would take the links of %d of %d shows, so the VFS is left as it is; check that Shoko has finished starting, and what the API key's user may see", strings.Join(first, ", "), len(lost), len(all))
+	return fmt.Errorf("reconcile: Shoko lists files of series that it then does not return (such as %s), which would take the links of %d of %d series, so the VFS is left as it is; check that Shoko has finished starting, and what the API key's user may see. "+acceptLoss, strings.Join(first, ", "), len(lost), len(all))
+}
+
+const acceptLoss = "If the loss is right, delete the VFS output root and run the reconcile task to build it again"
+
+// explainsLoss reports whether a series a link belonged to, or one its file is
+// linked to now, was left out, or its group was.
+func explainsLoss(state *crawlState, skipped map[string]bool, seriesID int, file shoko.File) bool {
+	ids := fileSeriesIDs(file)
+	ids[seriesID] = struct{}{}
+	for id := range ids {
+		if skipped[skippedEntry("series", id)] || skipped[skippedEntry("group", state.Series[id].IDs.ParentGroup)] {
+			return true
+		}
+	}
+	return false
 }
