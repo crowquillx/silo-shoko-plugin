@@ -241,6 +241,11 @@ func (s *Store) ensure(ctx context.Context, key, imageID string) error {
 	}
 	current, running := s.pending[key]
 	if !running {
+		// A canceled batch still asks for its remaining images.
+		if err := ctx.Err(); err != nil {
+			s.mu.Unlock()
+			return err
+		}
 		current = &upload{done: make(chan struct{})}
 		s.pending[key] = current
 		s.checks++

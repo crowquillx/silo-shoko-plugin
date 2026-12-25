@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeS3 is the part of the S3 API the store uses: bucket and object HEAD,
@@ -250,5 +251,27 @@ func TestACanceledCallerDoesNotFailTheOthers(t *testing.T) {
 	}
 	if len(started) != 0 {
 		t.Fatal("the image was downloaded again")
+	}
+}
+
+// A copy goes on without its caller, so one that has already given up must not
+// start any: a canceled batch would otherwise copy all its images at once.
+func TestACanceledCallerStartsNoCopy(t *testing.T) {
+	server := httptest.NewServer(newFakeS3("shoko-images"))
+	defer server.Close()
+	started := make(chan struct{}, 1)
+	store := newStore(t, server, func(context.Context, string) ([]byte, string, error) {
+		started <- struct{}{}
+		return []byte("poster"), "image/png", nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := store.URL(ctx, imageID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	select {
+	case <-started:
+		t.Fatal("a copy was started")
+	case <-time.After(200 * time.Millisecond):
 	}
 }
