@@ -32,6 +32,7 @@ type seasonShoko struct {
 	episodes map[int][]any // series -> its episode types and numbers, in pairs
 	status   map[int]int   // series -> an error status for its episodes
 	read     []string      // the series whose episodes were asked for
+	listed   int           // how often the group's series were asked for
 }
 
 func (f *seasonShoko) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +53,7 @@ func (f *seasonShoko) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/v3/Group/5":
 		fmt.Fprint(w, `{"ids":{"id":5},"name":"Show"}`)
 	case r.URL.Path == "/api/v3/Group/5/Series":
+		f.listed++
 		for _, id := range f.members {
 			list = append(list, series(id))
 		}
@@ -142,6 +144,7 @@ func TestNumberedSeasonReadsOnlyItsOwnSeries(t *testing.T) {
 	fake.members = []int{60, 50, 30, 20}
 	fake.status = map[int]int{10: http.StatusNotFound, 40: http.StatusForbidden}
 	fake.episodes[20] = append(fake.episodes[20], "Episode", 3)
+	fake.listed = 0
 	fake.mu.Unlock()
 
 	every := []string{"10", "20", "30", "40", "50"}
@@ -178,6 +181,14 @@ func TestNumberedSeasonReadsOnlyItsOwnSeries(t *testing.T) {
 			}
 		})
 	}
+
+	// Shoko can only describe all the group's series in full, which is slow for
+	// a large group, and Silo asks for the episodes of each season separately.
+	fake.mu.Lock()
+	if fake.listed != 0 {
+		t.Errorf("listed the group's series %d times to read episodes, want 0", fake.listed)
+	}
+	fake.mu.Unlock()
 
 	var seasons []int32
 	read := fake.readBy(func() {
