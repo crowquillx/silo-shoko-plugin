@@ -18,11 +18,16 @@ import (
 // Silo's numbering.
 const animapMarkerAlgorithm = "introdb:v4:animap"
 
-// anidbEpisode is one AniDB episode, numbered as AniDB numbers its kind.
+// anidbMarkerAlgorithm names the markers TheIntroDB found by AniDB ID.
+const anidbMarkerAlgorithm = "introdb:v4:anidb"
+
+// anidbEpisode is one AniDB episode, numbered as AniDB numbers its kind. film
+// is set when AniDB lists its anime as a movie.
 type anidbEpisode struct {
 	anime  int
 	kind   animap.Kind
 	number int
+	film   bool
 }
 
 // animapIndex returns animap's mapping when it is turned on and held.
@@ -101,7 +106,7 @@ func aniDBEpisodesIn(view *reconcile.View, req *pluginv1.FetchMarkersRequest, mo
 		if sized == nil && (!episodeKnown || !linksEpisode(episode, tmdbEpisode, tvdbEpisode)) {
 			continue
 		}
-		if movie && (!seriesKnown || series.AniDB == nil || !strings.EqualFold(series.AniDB.Type, "movie")) {
+		if movie && (!seriesKnown || !isAniDBMovie(series)) {
 			continue
 		}
 		if !seriesKnown || !episodeKnown {
@@ -140,7 +145,11 @@ func anidbEpisodeOf(series shoko.Series, episode shoko.Episode) (anidbEpisode, b
 	if anime < 1 || !ok {
 		return anidbEpisode{}, false
 	}
-	return anidbEpisode{anime: anime, kind: kind, number: episode.AniDB.EpisodeNumber}, true
+	return anidbEpisode{anime: anime, kind: kind, number: episode.AniDB.EpisodeNumber, film: isAniDBMovie(series)}, true
+}
+
+func isAniDBMovie(series shoko.Series) bool {
+	return series.AniDB != nil && strings.EqualFold(series.AniDB.Type, "movie")
 }
 
 // animapKind reads Shoko's name for an AniDB episode type.
@@ -248,4 +257,31 @@ func animapMovie(index *animap.Index, episodes []anidbEpisode) (int, bool) {
 		movie = episode.Movies[0]
 	}
 	return movie, true
+}
+
+// aniDBTarget asks TheIntroDB by AniDB ID for a file of one AniDB episode.
+// TheIntroDB places AniDB IDs with animap's mapping too, so it can only add
+// something when index is nil or does not know the episode, as when it predates
+// it. An episode index knows but leaves unplaced, or places on several or
+// shared TheTVDB episodes, is not asked for: TheIntroDB would have no more to
+// say, or would answer with markers that may not fit the file.
+//
+// TheIntroDB reads the number as a regular episode's, so other kinds cannot be
+// asked for. A film is asked for without a number, since with one TheIntroDB
+// says it is nowhere on TheTVDB; only AniDB's first episode of a film is the
+// whole of it.
+func aniDBTarget(index *animap.Index, episodes []anidbEpisode) (introdb.Target, bool) {
+	if len(episodes) != 1 || episodes[0].kind != animap.Regular {
+		return introdb.Target{}, false
+	}
+	ref := episodes[0]
+	if _, known := index.Episode(ref.anime, ref.kind, ref.number); known {
+		return introdb.Target{}, false
+	}
+	target := introdb.Target{Param: introdb.AniDBParam, ID: strconv.Itoa(ref.anime)}
+	if ref.film {
+		return target, ref.number == 1
+	}
+	target.Episode, target.Number = true, ref.number
+	return target, true
 }

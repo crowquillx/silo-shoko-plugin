@@ -112,7 +112,7 @@ func TestFetchMarkersPrefersAnimap(t *testing.T) {
 		{"animap wins over Shoko's TMDB link", vfsEpisode(1, 1, 1001, "1183965"), "details=true&duration_ms=1420000&episode=1&season=1&tvdb_id=5000", animapMarkerAlgorithm, 0},
 		{"no size, found by Shoko's TMDB link", vfsEpisode(1, 1, 0, "4242"), "details=true&duration_ms=1420000&episode=1&season=1&tvdb_id=5000", animapMarkerAlgorithm, 0},
 		{"double episode falls back to Shoko", vfsEpisode(1, 3, 1003, "1183965"), "details=true&duration_ms=1420000&episode=27&season=2&tmdb_id=45790", markerAlgorithm, 1},
-		{"unknown anime falls back to Shoko", vfsEpisode(1, 1, 1004, "1183965"), "details=true&duration_ms=1420000&episode=27&season=2&tmdb_id=45790", markerAlgorithm, 1},
+		{"unknown anime is asked for by AniDB ID", vfsEpisode(1, 1, 1004, "1183965"), "anidb_id=99&details=true&duration_ms=1420000&episode=1", anidbMarkerAlgorithm, 0},
 		{"size of another file falls back to Shoko", vfsEpisode(1, 1, 999, "1183965"), "details=true&duration_ms=1420000&episode=27&season=2&tmdb_id=45790", markerAlgorithm, 1},
 		{"default placement after Shoko", vfsEpisode(1, 5, 1009, "1183965"), "details=true&duration_ms=1420000&episode=27&season=2&tmdb_id=45790", markerAlgorithm, 1},
 		{"default placement when Shoko cannot place it", vfsEpisode(1, 4, 1006, ""), "details=true&duration_ms=1420000&episode=5&season=1&tvdb_id=5000", animapMarkerAlgorithm, 0},
@@ -148,18 +148,8 @@ func TestFetchMarkersPrefersAnimap(t *testing.T) {
 }
 
 func TestFetchMarkersAnimapNotUsed(t *testing.T) {
-	// Turned off, the plugin keeps its earlier behaviour.
-	f := newAnimapMarkerFixture(t)
-	f.server.runtime.animap.Configure(false, "", "")
-	if _, err := f.server.FetchMarkers(context.Background(), vfsEpisode(1, 1, 1001, "")); err != nil {
-		t.Fatal(err)
-	}
-	if lookups := f.lookups(); len(lookups) != 0 {
-		t.Fatalf("lookups = %v", lookups)
-	}
-
 	// Silo's own TVDB numbers are not Shoko's, so the VFS is not searched.
-	f = newAnimapMarkerFixture(t)
+	f := newAnimapMarkerFixture(t)
 	request := vfsEpisode(1, 1, 1001, "")
 	request.EpisodeNumbering = "tvdb"
 	if _, err := f.server.FetchMarkers(context.Background(), request); err != nil {
@@ -167,6 +157,76 @@ func TestFetchMarkersAnimapNotUsed(t *testing.T) {
 	}
 	if lookups := f.lookups(); len(lookups) != 1 || lookups[0] != "details=true&duration_ms=1420000&episode=1&season=1&tvdb_id=262954" {
 		t.Fatalf("lookups = %v", lookups)
+	}
+}
+
+// Without animap's mapping, TheIntroDB is asked to place the AniDB episode.
+func TestFetchMarkersByAniDBID(t *testing.T) {
+	const byTMDB = "details=true&duration_ms=1420000&episode=27&season=2&tmdb_id=45790"
+	unplaced := func(code int, body string) func(*markerFixture) {
+		return func(f *markerFixture) { f.anidbStatus, f.anidbAnswer = code, body }
+	}
+	for _, test := range []struct {
+		name      string
+		request   *pluginv1.FetchMarkersRequest
+		setup     func(*markerFixture)
+		want      []string
+		algorithm string
+	}{
+		{"regular episode", vfsEpisode(1, 1, 1001, "1183965"), nil,
+			[]string{"anidb_id=100&details=true&duration_ms=1420000&episode=1"}, anidbMarkerAlgorithm},
+		{"a film is asked for without a number", vfsEpisode(2, 1, 1007, ""), nil,
+			[]string{"anidb_id=102&details=true&duration_ms=1420000"}, anidbMarkerAlgorithm},
+		{"a special cannot be asked for", vfsEpisode(0, 1, 1008, ""), nil, nil, ""},
+		{"a movie without IDs", &pluginv1.FetchMarkersRequest{ItemType: "movie", FileSize: 1007}, nil,
+			[]string{"anidb_id=102&details=true"}, anidbMarkerAlgorithm},
+		{"a movie with an ID keeps it", &pluginv1.FetchMarkersRequest{ItemType: "movie", FileSize: 1007,
+			ExternalIds: &pluginv1.MarkerExternalIDs{TvdbId: "1234"}}, nil,
+			[]string{"details=true&tvdb_id=1234"}, markerAlgorithm},
+		{"unmapped goes on to Shoko", vfsEpisode(1, 3, 1003, "1183965"), unplaced(404, `{"code":"anime_not_mapped"}`),
+			[]string{"anidb_id=100&details=true&duration_ms=1420000&episode=3", byTMDB}, markerAlgorithm},
+		{"unknown number goes on to Shoko", vfsEpisode(1, 3, 1003, "1183965"), unplaced(400, `{"error":"anidb id 100 has no episode 3"}`),
+			[]string{"anidb_id=100&details=true&duration_ms=1420000&episode=3", byTMDB}, markerAlgorithm},
+		{"unmapped without a TMDB link", vfsEpisode(1, 1, 1001, ""), unplaced(404, `{"code":"anime_not_mapped"}`),
+			[]string{"anidb_id=100&details=true&duration_ms=1420000&episode=1"}, ""},
+		{"placed without markers stops", vfsEpisode(1, 3, 1003, "1183965"), unplaced(404, `{"code":"no_submissions"}`),
+			[]string{"anidb_id=100&details=true&duration_ms=1420000&episode=3"}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newAnimapMarkerFixture(t)
+			f.server.runtime.animap.Configure(false, "", "")
+			if test.setup != nil {
+				test.setup(f)
+			}
+			response, err := f.server.FetchMarkers(context.Background(), test.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lookups := f.lookups(); !slices.Equal(lookups, test.want) {
+				t.Fatalf("lookups = %v, want %v", lookups, test.want)
+			}
+			if got := len(response.GetMarkers()) > 0; got != (test.algorithm != "") {
+				t.Fatalf("markers = %v", response.GetMarkers())
+			}
+			for _, marker := range response.GetMarkers() {
+				if marker.GetAlgorithm() != test.algorithm {
+					t.Fatalf("algorithm = %q, want %q", marker.GetAlgorithm(), test.algorithm)
+				}
+			}
+		})
+	}
+}
+
+func TestAniDBTargetNeedsOneWholeTitle(t *testing.T) {
+	for name, episodes := range map[string][]anidbEpisode{
+		"none":           nil,
+		"two episodes":   {{anime: 1, number: 1}, {anime: 1, number: 2}},
+		"part of a film": {{anime: 1, number: 2, film: true}},
+		"a credit":       {{anime: 1, kind: animap.Credit, number: 1}},
+	} {
+		if target, ok := aniDBTarget(nil, episodes); ok {
+			t.Errorf("%s: target = %+v", name, target)
+		}
 	}
 }
 

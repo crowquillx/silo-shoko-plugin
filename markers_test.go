@@ -26,6 +26,9 @@ type markerFixture struct {
 	shoko   int
 	answer  string
 	status  int
+	// anidbAnswer and anidbStatus, when set, answer lookups by AniDB ID.
+	anidbAnswer string
+	anidbStatus int
 }
 
 func newMarkerFixture(t *testing.T) *markerFixture {
@@ -55,6 +58,9 @@ func newMarkerFixture(t *testing.T) *markerFixture {
 		f.mu.Lock()
 		f.queries = append(f.queries, r.URL.RawQuery)
 		answer, code := f.answer, f.status
+		if f.anidbStatus != 0 && r.URL.Query().Has("anidb_id") {
+			answer, code = f.anidbAnswer, f.anidbStatus
+		}
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if code == http.StatusTooManyRequests {

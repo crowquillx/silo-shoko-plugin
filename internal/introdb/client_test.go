@@ -180,3 +180,57 @@ func TestConcurrentLookupsShareOneRequest(t *testing.T) {
 		t.Fatalf("calls = %d, want 1", calls.Load())
 	}
 }
+
+func TestLookupByAniDBID(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		status   int
+		body     string
+		unplaced bool
+	}{
+		{"not in the mapping", 404, `{"error":"anidb id 1 is not in the anime id mapping","code":"anime_not_mapped"}`, true},
+		{"only a default", 404, `{"code":"anime_mapping_default_only"}`, true},
+		{"title unknown", 404, `{"code":"media_not_found"}`, true},
+		{"number unknown", 400, `{"error":"anidb id 1 has no episode 5"}`, true},
+		{"nowhere on TheTVDB", 404, `{"code":"anime_episode_unmapped"}`, false},
+		{"no markers", 404, `{"code":"no_submissions"}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				// TheIntroDB refuses a season with an anime ID.
+				if r.URL.RawQuery != "anidb_id=1&details=true&episode=5" {
+					t.Errorf("query = %s", r.URL.RawQuery)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.status)
+				fmt.Fprint(w, test.body)
+			}))
+			defer server.Close()
+			client := New(server.URL, "")
+			for range 2 { // the second answer is cached
+				media, err := client.Lookup(context.Background(), Target{Param: AniDBParam, ID: "1", Episode: true, Number: 5}, 0)
+				if media != nil || errors.Is(err, ErrUnplaced) != test.unplaced || (err != nil && !test.unplaced) {
+					t.Fatalf("media = %+v, err = %v", media, err)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("calls = %d, want 1", calls.Load())
+			}
+		})
+	}
+}
+
+func TestLookupBadRequestIsAnErrorForOtherIDs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":"bad"}`)
+	}))
+	defer server.Close()
+	_, err := New(server.URL, "").Lookup(context.Background(), Target{Param: "tvdb_id", ID: "1"}, 0)
+	if err == nil || errors.Is(err, ErrUnplaced) {
+		t.Fatalf("err = %v", err)
+	}
+}

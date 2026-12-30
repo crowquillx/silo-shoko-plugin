@@ -41,12 +41,20 @@ const (
 	maxCached     = 2048
 )
 
+// AniDBParam addresses a title by its AniDB anime ID.
+const AniDBParam = "anidb_id"
+
+// ErrUnplaced means TheIntroDB does not know which title an AniDB ID and
+// episode number stand for, which is not the same as having no markers for it.
+var ErrUnplaced = errors.New("introdb: TheIntroDB cannot place this AniDB episode")
+
 // Target names a title the way TheIntroDB addresses it: exactly one of its
-// TVDB, TMDB or IMDb IDs. For an episode, Season and Episode are numbered in
-// that provider's order, which is why the caller must choose the provider
-// whose numbering it has.
+// TVDB, TMDB, IMDb or AniDB IDs. For an episode, Season and Number are in that
+// provider's order, which is why the caller must choose the provider whose
+// numbering it has. An AniDB anime has no seasons, so Season is not sent with
+// it, and Number is that of a regular episode, the only kind TheIntroDB reads.
 type Target struct {
-	Param   string // "tvdb_id", "tmdb_id" or "imdb_id"
+	Param   string // "tvdb_id", "tmdb_id", "imdb_id" or AniDBParam
 	ID      string
 	Episode bool
 	Season  int
@@ -99,6 +107,7 @@ type Client struct {
 
 type cacheEntry struct {
 	media   *Media
+	err     error // nil or ErrUnplaced
 	expires time.Time
 }
 
@@ -129,13 +138,16 @@ func New(baseURL, apiKey string) *Client {
 func (c *Client) APIKey() string { return c.apiKey }
 
 // Lookup returns TheIntroDB's markers for target, or nil when TheIntroDB has
-// none. durationMs, when positive, lets TheIntroDB pick the release closest to
+// none. It returns ErrUnplaced for an AniDB target TheIntroDB's mapping does
+// not place. durationMs, when positive, lets TheIntroDB pick the release closest to
 // the file's length.
 func (c *Client) Lookup(ctx context.Context, target Target, durationMs int64) (*Media, error) {
 	query := url.Values{}
 	query.Set(target.Param, target.ID)
 	if target.Episode {
-		query.Set("season", strconv.Itoa(target.Season))
+		if target.Param != AniDBParam { // refused with an anime ID
+			query.Set("season", strconv.Itoa(target.Season))
+		}
 		query.Set("episode", strconv.Itoa(target.Number))
 	}
 	if durationMs > 0 {
@@ -151,7 +163,7 @@ func (c *Client) Lookup(ctx context.Context, target Target, durationMs int64) (*
 	}
 	if entry, ok := c.cache[key]; ok && c.now().Before(entry.expires) {
 		c.cacheMu.Unlock()
-		return entry.media, nil
+		return entry.media, entry.err
 	}
 	if current, ok := c.inFlight[key]; ok {
 		c.cacheMu.Unlock()
@@ -170,11 +182,11 @@ func (c *Client) Lookup(ctx context.Context, target Target, durationMs int64) (*
 	go func() {
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout*2)
 		defer cancel()
-		media, err := c.fetch(fetchCtx, c.baseURL+"/media?"+key)
+		media, err := c.fetch(fetchCtx, c.baseURL+"/media?"+key, target.Param == AniDBParam)
 		c.cacheMu.Lock()
 		delete(c.inFlight, key)
-		if err == nil {
-			c.store(key, media)
+		if err == nil || errors.Is(err, ErrUnplaced) {
+			c.store(key, media, err)
 		}
 		var retry *RetryError
 		if errors.As(err, &retry) && retry.RetryAfter > 0 {
@@ -193,9 +205,10 @@ func (c *Client) Lookup(ctx context.Context, target Target, durationMs int64) (*
 }
 
 // store caches a response, keeping one without both an intro and credits only
-// briefly so newly contributed markers are found soon. The caller holds
-// cacheMu.
-func (c *Client) store(key string, media *Media) {
+// briefly so newly contributed markers are found soon. That TheIntroDB cannot
+// place a target is kept longer, since its mapping rarely changes. The caller
+// holds cacheMu.
+func (c *Client) store(key string, media *Media, err error) {
 	if len(c.cache) >= maxCached {
 		now := c.now()
 		for k, entry := range c.cache {
@@ -208,13 +221,13 @@ func (c *Client) store(key string, media *Media) {
 		}
 	}
 	ttl := incompleteTTL
-	if media != nil && len(media.Intro) > 0 && len(media.Credits) > 0 {
+	if err != nil || (media != nil && len(media.Intro) > 0 && len(media.Credits) > 0) {
 		ttl = completeTTL
 	}
-	c.cache[key] = cacheEntry{media: media, expires: c.now().Add(ttl)}
+	c.cache[key] = cacheEntry{media: media, err: err, expires: c.now().Add(ttl)}
 }
 
-func (c *Client) fetch(ctx context.Context, target string) (*Media, error) {
+func (c *Client) fetch(ctx context.Context, target string, anidb bool) (*Media, error) {
 	for attempt := 0; ; attempt++ {
 		if err := c.pace(ctx); err != nil {
 			return nil, err
@@ -235,7 +248,7 @@ func (c *Client) fetch(ctx context.Context, target string) (*Media, error) {
 			}
 			return nil, fmt.Errorf("introdb: request failed: %w", stripURL(err))
 		}
-		media, retry, err := c.read(response)
+		media, retry, err := c.read(response, anidb)
 		if !retry || attempt >= maxServerErrors {
 			return media, err
 		}
@@ -247,8 +260,9 @@ func (c *Client) fetch(ctx context.Context, target string) (*Media, error) {
 	}
 }
 
-// read decodes one response. retry reports a server error worth trying again.
-func (c *Client) read(response *http.Response) (*Media, bool, error) {
+// read decodes one response, to a lookup by AniDB ID when anidb is set. retry
+// reports a server error worth trying again.
+func (c *Client) read(response *http.Response, anidb bool) (*Media, bool, error) {
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxResponseBody))
 		_ = response.Body.Close()
@@ -264,7 +278,23 @@ func (c *Client) read(response *http.Response) (*Media, bool, error) {
 	case response.StatusCode == http.StatusNotFound && jsonBody:
 		// TheIntroDB answers a title it has nothing for with a JSON 404. Any
 		// other 404 means the endpoint moved, which must not read as no markers.
+		if anidb {
+			var body struct {
+				Code string `json:"code"`
+			}
+			_ = json.NewDecoder(io.LimitReader(response.Body, maxResponseBody)).Decode(&body)
+			switch body.Code {
+			case "anime_not_mapped", "anime_mapping_default_only", "media_not_found":
+				return nil, false, ErrUnplaced
+			}
+			// "no_submissions" and "anime_episode_unmapped", which states that
+			// the episode is on no TheTVDB episode, both mean no markers.
+		}
 		return nil, false, nil
+	case response.StatusCode == http.StatusBadRequest && jsonBody && anidb:
+		// An episode number past those the mapping lists for the anime, or an
+		// anime the mapping does not state to be a film asked for as one.
+		return nil, false, ErrUnplaced
 	case response.StatusCode == http.StatusTooManyRequests:
 		after := retryAfter(response.Header, c.now())
 		var body struct {

@@ -121,11 +121,12 @@ Silo's online marker lookups address an episode by its show's TMDB, TVDB or IMDb
 The plugin adds its own marker provider, **TheIntroDB (Shoko numbering)**, which looks markers up in TheIntroDB the right way:
 
 - A Shoko VFS episode is first looked up where [animap](https://github.com/cplieger/animap) places its AniDB episode on TheTVDB. The plugin finds the episode's file in the VFS by its size and its season and number there, takes its AniDB anime, the one in the link name's `[AniDB Anime=<id>]`, and its AniDB episode type and number from Shoko, and asks TheIntroDB for the TheTVDB series, season and episode animap gives. Koyomimonogatari episode 3 is looked up as Monogatari's S00E23, whatever season it is in the Shoko group. An AniDB episode that animap says is a TMDB movie, such as a film in a group, is looked up as that movie.
-- When animap says the episode is on no TheTVDB episode, the episode gets no markers. When animap cannot say, because it does not know the anime, the episode spans several TheTVDB episodes, another AniDB episode shares its TheTVDB episode, or its placement rests only on Anime-Lists' default, the plugin goes on to Shoko's TMDB link.
+- When animap says the episode is on no TheTVDB episode, the episode gets no markers. When animap is off, has no copy yet, or does not know the anime or the episode, the plugin asks TheIntroDB for the AniDB anime ID and episode number, and TheIntroDB places it with its own copy of animap's mapping. That works for regular episodes and films, not for specials. If TheIntroDB cannot place it either, the plugin goes on to Shoko's TMDB link.
+- When animap knows the episode but cannot say where it lands, because the episode spans several TheTVDB episodes, another AniDB episode shares its TheTVDB episode, or its placement rests only on Anime-Lists' default, the plugin goes on to Shoko's TMDB link.
 - Otherwise a Shoko VFS episode is looked up by the TMDB episode Shoko links it to. The plugin asks Shoko where that TMDB episode sits in its show (`GET /api/v3/TMDB/Episode/<id>` in TMDB's default order), then asks TheIntroDB for that show, season and episode.
 - An episode Shoko has no TMDB link for is looked up at animap's default placement when there is one, and otherwise gets no markers from this provider. Its number would name some other episode.
-- An episode from another library is looked up as Silo numbers it, as long as Silo says that numbering is TVDB's or TMDB's. A movie is looked up by its IDs, or, when Silo has no TMDB ID for it and its file is an AniDB movie in Shoko, by the TMDB movie animap names. The provider can therefore replace the stock one for every library.
-- Markers found through animap are marked with the algorithm `introdb:v4:animap` in Silo, and the others with `introdb:v4:shoko`.
+- An episode from another library is looked up as Silo numbers it, as long as Silo says that numbering is TVDB's or TMDB's. A movie is looked up by its IDs, or, when Silo has no TMDB ID for it and its file is an AniDB movie in Shoko, by the TMDB movie animap names. A movie Silo has no IDs for is looked up by its AniDB ID when animap does not know it. The provider can therefore replace the stock one for every library.
+- Markers found through animap are marked with the algorithm `introdb:v4:animap` in Silo, those found by AniDB ID with `introdb:v4:anidb`, and the others with `introdb:v4:shoko`.
 - Credits and previews are kept only when TheIntroDB timed them on a release within 5 minutes of the file's length. Intros and recaps are kept either way.
 - The provider only fetches. It never submits markers to TheIntroDB.
 
@@ -149,7 +150,7 @@ animap is a mapping of AniDB anime and episodes to TheTVDB episodes and TMDB mov
 
 The reconcile task's output reports it under `animap`: the release tag, when animap built it and how many days ago, when it was downloaded and last checked, and the last error. The state file holds the same, and the plugin logs each release it starts using and each failure.
 
-When animap is off, has no copy yet, or cannot place an episode, the provider looks episodes up as before.
+When animap is off or has no copy yet, regular episodes and films are looked up by their AniDB ID instead, which needs no download. Specials then rely on Shoko's TMDB link. TheIntroDB may be asked twice for an episode it cannot place, which counts against the daily budget.
 
 ## Theme songs
 

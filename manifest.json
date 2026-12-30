@@ -96,7 +96,7 @@
       "type": "marker_provider.v1",
       "id": "theintrodb",
       "display_name": "TheIntroDB (Shoko numbering)",
-      "description": "Fetches intro, credits, recap and preview markers from TheIntroDB. A Shoko VFS episode is looked up where animap places its AniDB episode on TheTVDB, or, when animap cannot say, by the TMDB episode Shoko links it to, in that TMDB show's own season and episode numbering, instead of by its place in the Shoko group. Other episodes are looked up as Silo numbers them when that numbering is TVDB's or TMDB's, and movies by their IDs. It never submits markers.",
+      "description": "Fetches intro, credits, recap and preview markers from TheIntroDB. A Shoko VFS episode is looked up where animap places its AniDB episode on TheTVDB, by its AniDB ID when animap does not know it, or else by the TMDB episode Shoko links it to, in that TMDB show's own season and episode numbering, instead of by its place in the Shoko group. Other episodes are looked up as Silo numbers them when that numbering is TVDB's or TMDB's, and movies by their IDs. It never submits markers.",
       "metadata": {
         "default_fetch_priority": 10,
         "supports_contribution": false
@@ -371,7 +371,7 @@
           {
             "key": "animap",
             "label": "Use animap episode mappings",
-            "description": "Look a Shoko episode's markers up where animap (github.com/cplieger/animap, ODbL 1.0) places its AniDB episode on TheTVDB, before Shoko's TMDB link. The plugin downloads animap's mapping, about 11 MB, from GitHub when it starts and checks for a new release once a day, keeping a copy in the VFS output root.",
+            "description": "Look a Shoko episode's markers up where animap (github.com/cplieger/animap, ODbL 1.0) places its AniDB episode on TheTVDB, before Shoko's TMDB link. The plugin downloads animap's mapping, about 11 MB, from GitHub when it starts and checks for a new release once a day, keeping a copy in the VFS output root. When this is off, regular episodes and films are looked up by their AniDB ID, and specials by Shoko's TMDB link.",
             "control": "ADMIN_FORM_CONTROL_SWITCH",
             "default_value": true
           }

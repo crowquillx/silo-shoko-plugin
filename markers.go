@@ -43,10 +43,11 @@ var imdbIDPattern = regexp.MustCompile(`^tt[0-9]{7,8}$`)
 // markerServer looks markers up in TheIntroDB. Silo numbers a Shoko VFS
 // episode by its place in the Shoko group, which is not TMDB's or TVDB's
 // numbering. So a Shoko VFS episode is looked up first where animap places
-// its AniDB episode on TheTVDB, then, when animap cannot say, by the TMDB
-// episode Shoko links it to, in that TMDB episode's own show, season and
-// number. Other episodes are looked up as Silo numbers them, but only when
-// Silo says that numbering is TVDB's or TMDB's.
+// its AniDB episode on TheTVDB, then, when there is no animap mapping or it
+// predates the episode, by its AniDB ID, and then by the TMDB episode Shoko
+// links it to, in that TMDB episode's own show, season and number. Other
+// episodes are looked up as Silo numbers them, but only when Silo says that
+// numbering is TVDB's or TMDB's.
 type markerServer struct {
 	pluginv1.UnimplementedMarkerProviderServer
 	runtime *runtimeServer
@@ -82,32 +83,44 @@ func (s *markerServer) FetchMarkers(ctx context.Context, req *pluginv1.FetchMark
 	if err != nil {
 		return nil, err
 	}
-	target, ok, err := s.target(ctx, client, req)
+	duration := secondsToDuration(req.GetDurationSeconds())
+	intro := s.runtime.introDB(cfg.IntroDBAPIKey)
+	target, ok, err := s.target(ctx, client, req, true)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return &pluginv1.FetchMarkersResponse{}, nil
 	}
-	duration := secondsToDuration(req.GetDurationSeconds())
-	media, err := s.runtime.introDB(cfg.IntroDBAPIKey).Lookup(ctx, target.Target, duration.Milliseconds())
+	media, err := intro.Lookup(ctx, target.Target, duration.Milliseconds())
+	if errors.Is(err, introdb.ErrUnplaced) {
+		// TheIntroDB cannot place the AniDB ID, so ask the next way.
+		target, ok, err = s.target(ctx, client, req, false)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return &pluginv1.FetchMarkersResponse{}, nil
+		}
+		media, err = intro.Lookup(ctx, target.Target, duration.Milliseconds())
+	}
 	if err != nil {
 		return nil, markerError(err)
 	}
 	markers := markerSegments(media, duration)
-	if target.animap {
+	if target.algorithm != "" {
 		for _, marker := range markers {
-			marker.Algorithm = animapMarkerAlgorithm
+			marker.Algorithm = target.algorithm
 		}
 	}
 	return &pluginv1.FetchMarkersResponse{Markers: markers}, nil
 }
 
-// markerTarget is how to ask TheIntroDB for an item, and whether animap
-// chose it.
+// markerTarget is how to ask TheIntroDB for an item. algorithm names the
+// markers found that way, when it is not markerAlgorithm.
 type markerTarget struct {
 	introdb.Target
-	animap bool
+	algorithm string
 }
 
 // SubmitMarker is never called: the manifest declares the provider fetch-only.
@@ -120,26 +133,30 @@ func (s *markerServer) GetMarkerProviderStats(context.Context, *pluginv1.GetMark
 }
 
 // target chooses how to ask TheIntroDB for the item. ok is false when the item
-// cannot be addressed without risking another episode's markers.
+// cannot be addressed without risking another episode's markers. byAniDB allows
+// a target by AniDB ID; without it, target gives the next way to ask.
 //
 // An episode of a Shoko VFS library is tried in this order:
 //  1. animap: where animap states the AniDB episode lands on TheTVDB, or the
 //     TMDB movie it is. When animap states it lands nowhere, it gets no
 //     markers.
-//  2. Shoko: the show, season and number of the TMDB episode Shoko links it to.
-//  3. Silo: Silo's own numbers, when Silo says they are TVDB's or TMDB's.
-//  4. animap's placement that rests only on Anime-Lists' default.
+//  2. AniDB: its AniDB ID, for TheIntroDB to place, when animap is off, has no
+//     copy yet or predates the episode.
+//  3. Shoko: the show, season and number of the TMDB episode Shoko links it to.
+//  4. Silo: Silo's own numbers, when Silo says they are TVDB's or TMDB's.
+//  5. animap's placement that rests only on Anime-Lists' default.
 //
 // A movie is looked up by the TMDB movie animap names for it when Silo has no
-// TMDB ID for it, and otherwise by its own IDs.
-func (s *markerServer) target(ctx context.Context, client *shoko.Client, req *pluginv1.FetchMarkersRequest) (markerTarget, bool, error) {
+// TMDB ID for it, otherwise by its own IDs, and by its AniDB ID when it has
+// none.
+func (s *markerServer) target(ctx context.Context, client *shoko.Client, req *pluginv1.FetchMarkersRequest, byAniDB bool) (markerTarget, bool, error) {
 	series := req.GetExternalIds()
 	switch strings.ToLower(strings.TrimSpace(req.GetItemType())) {
 	case "movie":
 		if numericID(series.GetTmdbId()) == "" {
 			if index := s.runtime.animapIndex(); index != nil {
 				if id, ok := animapMovie(index, s.findAniDBEpisodes(req, true)); ok {
-					return markerTarget{Target: introdb.Target{Param: "tmdb_id", ID: strconv.Itoa(id)}, animap: true}, true, nil
+					return markerTarget{Target: introdb.Target{Param: "tmdb_id", ID: strconv.Itoa(id)}, algorithm: animapMarkerAlgorithm}, true, nil
 				}
 			}
 		}
@@ -153,6 +170,11 @@ func (s *markerServer) target(ctx context.Context, client *shoko.Client, req *pl
 				return markerTarget{Target: introdb.Target{Param: candidate.param, ID: candidate.id}}, true, nil
 			}
 		}
+		if byAniDB {
+			if target, ok := aniDBTarget(s.runtime.animapIndex(), s.findAniDBEpisodes(req, true)); ok {
+				return markerTarget{Target: target, algorithm: anidbMarkerAlgorithm}, true, nil
+			}
+		}
 		return markerTarget{}, false, nil
 	case "episode":
 	default:
@@ -164,16 +186,20 @@ func (s *markerServer) target(ctx context.Context, client *shoko.Client, req *pl
 	var fallback markerTarget
 	hasFallback := false
 	if !siloNumbersByProvider {
-		if index := s.runtime.animapIndex(); index != nil {
-			placement := animapPlace(index, s.findAniDBEpisodes(req, false))
-			switch placement.answer {
-			case animapLands:
-				return markerTarget{Target: placement.target, animap: true}, true, nil
-			case animapNowhere:
-				return markerTarget{}, false, nil
-			}
-			if placement.hasFallback {
-				fallback, hasFallback = markerTarget{Target: placement.fallback, animap: true}, true
+		index, episodes := s.runtime.animapIndex(), s.findAniDBEpisodes(req, false)
+		placement := animapPlace(index, episodes)
+		switch placement.answer {
+		case animapLands:
+			return markerTarget{Target: placement.target, algorithm: animapMarkerAlgorithm}, true, nil
+		case animapNowhere:
+			return markerTarget{}, false, nil
+		}
+		if placement.hasFallback {
+			fallback, hasFallback = markerTarget{Target: placement.fallback, algorithm: animapMarkerAlgorithm}, true
+		}
+		if byAniDB {
+			if target, ok := aniDBTarget(index, episodes); ok {
+				return markerTarget{Target: target, algorithm: anidbMarkerAlgorithm}, true, nil
 			}
 		}
 	}
