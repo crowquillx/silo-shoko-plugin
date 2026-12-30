@@ -266,13 +266,6 @@ func TestConvertSegmentsRules(t *testing.T) {
 	}
 }
 
-func TestSubmitMarkerIsRefused(t *testing.T) {
-	_, err := (&markerServer{}).SubmitMarker(context.Background(), &pluginv1.SubmitMarkerRequest{})
-	if status.Code(err) != codes.Unimplemented {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestFetchMarkersNeedsConfiguration(t *testing.T) {
 	server := &markerServer{runtime: &runtimeServer{}}
 	if _, err := server.FetchMarkers(context.Background(), shokoEpisode("1183965")); err == nil {

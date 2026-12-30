@@ -4,7 +4,7 @@
  {"kind":"regular","start":1,"end":2,"tvdb":[{"season":1,"episode":1}]},
  {"kind":"regular","start":3,"end":3,"tvdb":[{"season":1,"episode":3},{"season":1,"episode":4}]},
  {"kind":"regular","start":4,"end":4,"tvdb":[{"season":1,"episode":5,"default":true}]},
- {"kind":"special","start":1,"end":1,"tvdb":[{"season":0,"episode":3}]},
+ {"kind":"special","start":1,"end":1,"tvdb":[{"season":0,"episode":3,"episode_ids":[90003]}]},
  {"kind":"special","start":2,"end":2,"tvdb":[{"series":6000,"season":0,"episode":7}]},
  {"kind":"credit","start":1,"end":1,"tvdb":[]}]},
 {"anidb_id":101,"type":"OVA","tvdb_id":5000,"last":{"regular":3},"episodes":[

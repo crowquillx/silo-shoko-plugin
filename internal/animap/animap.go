@@ -1,8 +1,8 @@
 // Package animap reads animap's animap.json (https://github.com/cplieger/animap),
 // a weekly mapping of AniDB anime and episodes to TheTVDB episodes and TMDB
 // movies, and answers where an AniDB episode lands. It keeps only the anime
-// table's placements in memory, not the AniList entries or the AniDB and
-// TheTVDB episode IDs.
+// table's placements in memory, not the AniList entries or the AniDB episode
+// IDs, and TheTVDB's episode IDs only for specials and the like.
 //
 // The data is made available under the Open Database License (ODbL) 1.0 and
 // its contents under the Database Contents License (DbCL) 1.0.
@@ -83,6 +83,9 @@ type Placement struct {
 	// Shared is set when another AniDB episode lands on the same TheTVDB
 	// episode, so the TheTVDB episode is more than this one.
 	Shared bool
+	// EpisodeID is TheTVDB's ID of the episode, or 0 when the file does not
+	// give it. It is kept only for the kinds other than Regular.
+	EpisodeID int64
 }
 
 // Episode is what the file says about one AniDB episode.
@@ -134,6 +137,7 @@ type run struct {
 type target struct {
 	series, season, episode int32
 	isDefault               bool
+	ids                     []int64
 }
 
 // Anime returns how many anime the index holds.
@@ -184,10 +188,14 @@ func (x *Index) read(r *row, current *run, n int32) Episode {
 		for _, t := range current.targets {
 			key := tvdbEpisode{t.series, t.season, t.episode + offset}
 			_, shared := x.sharedTVDB[key]
-			out.Placements = append(out.Placements, Placement{
+			placement := Placement{
 				Series: int(key.series), Season: int(key.season), Episode: int(key.episode),
 				Default: t.isDefault, Shared: shared,
-			})
+			}
+			if int(offset) < len(t.ids) {
+				placement.EpisodeID = t.ids[offset]
+			}
+			out.Placements = append(out.Placements, placement)
 		}
 	case current.tvdbStated:
 		out.TVDB = Nowhere
@@ -245,10 +253,11 @@ type rawRun struct {
 }
 
 type rawTarget struct {
-	Series  int64  `json:"series"`
-	Season  *int64 `json:"season"`
-	Episode int64  `json:"episode"`
-	Default bool   `json:"default"`
+	Series     int64   `json:"series"`
+	Season     *int64  `json:"season"`
+	Episode    int64   `json:"episode"`
+	EpisodeIDs []int64 `json:"episode_ids"`
+	Default    bool    `json:"default"`
 }
 
 // topMembers are the document's members in the order the format writes them.
@@ -478,9 +487,13 @@ func convertRun(anidbID int64, rowTVDB int32, raw rawRun) (run, error) {
 			if t.Season == nil || !inRange(*t.Season, 0) || !inRange(t.Episode, 1) || t.Episode+span > maxNumber {
 				return run{}, invalid("anime %d: target season or episode out of range", anidbID)
 			}
-			out.targets = append(out.targets, target{
+			converted := target{
 				series: int32(series), season: int32(*t.Season), episode: int32(t.Episode), isDefault: t.Default,
-			})
+			}
+			if kind != Regular && int64(len(t.EpisodeIDs)) == span+1 {
+				converted.ids = t.EpisodeIDs
+			}
+			out.targets = append(out.targets, converted)
 		}
 	}
 	if raw.TMDBMovies != nil {

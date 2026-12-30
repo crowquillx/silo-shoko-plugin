@@ -185,6 +185,8 @@ func TestFetchMarkersByAniDBID(t *testing.T) {
 			[]string{"details=true&tvdb_id=1234"}, markerAlgorithm},
 		{"unmapped goes on to Shoko", vfsEpisode(1, 3, 1003, "1183965"), unplaced(404, `{"code":"anime_not_mapped"}`),
 			[]string{"anidb_id=100&details=true&duration_ms=1420000&episode=3", byTMDB}, markerAlgorithm},
+		{"a double episode goes on to Shoko", vfsEpisode(1, 3, 1003, "1183965"), unplaced(409, `{"code":"anime_episode_combined"}`),
+			[]string{"anidb_id=100&details=true&duration_ms=1420000&episode=3", byTMDB}, markerAlgorithm},
 		{"unknown number goes on to Shoko", vfsEpisode(1, 3, 1003, "1183965"), unplaced(400, `{"error":"anidb id 100 has no episode 3"}`),
 			[]string{"anidb_id=100&details=true&duration_ms=1420000&episode=3", byTMDB}, markerAlgorithm},
 		{"unmapped without a TMDB link", vfsEpisode(1, 1, 1001, ""), unplaced(404, `{"code":"anime_not_mapped"}`),

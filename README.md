@@ -128,17 +128,33 @@ The plugin adds its own marker provider, **TheIntroDB (Shoko numbering)**, which
 - An episode from another library is looked up as Silo numbers it, as long as Silo says that numbering is TVDB's or TMDB's. A movie is looked up by its IDs, or, when Silo has no TMDB ID for it and its file is an AniDB movie in Shoko, by the TMDB movie animap names. A movie Silo has no IDs for is looked up by its AniDB ID when animap does not know it. The provider can therefore replace the stock one for every library.
 - Markers found through animap are marked with the algorithm `introdb:v4:animap` in Silo, those found by AniDB ID with `introdb:v4:anidb`, and the others with `introdb:v4:shoko`.
 - Credits and previews are kept only when TheIntroDB timed them on a release within 5 minutes of the file's length. Intros and recaps are kept either way.
-- The provider only fetches. It never submits markers to TheIntroDB.
+- Sharing markers with TheIntroDB is off until you turn it on; see [Sharing markers](#sharing-markers).
 
 To use it:
 
 1. In Silo's admin settings, open **Providers → Marker providers**. For the stock **TheIntroDB** provider, turn off **Get markers from this provider** and **Allow sharing with this provider**. Silo cannot keep a provider away from one library, so it would otherwise keep looking Shoko episodes up by the group's numbering.
-2. Turn on **Get markers from this provider** for **TheIntroDB (Shoko numbering)**, and leave sharing off. The provider does not share.
+2. Turn on **Get markers from this provider** for **TheIntroDB (Shoko numbering)**.
 3. In the **Playback** settings, set the marker mode to online, or to online with local detection as a fallback. Local detection is chosen per library.
 
 Lookups work without an account, but TheIntroDB currently allows 5,000 anonymous lookups a day, so a first sync of a large library takes several days. Silo's **Sync online markers** task resumes where the budget ran out. A key from your theintrodb.org account, entered as **TheIntroDB API key** in the plugin settings, raises the daily lookup budget. When TheIntroDB asks clients to slow down, the plugin tells Silo to pause the provider for that long.
 
 Online markers outrank local detections in Silo. The exception is a local marker taken from the file's own chapters, which an online marker only replaces when TheIntroDB rates it at least as high.
+
+### Sharing markers
+
+The provider can share the intros and credits Silo finds in your files, and markers you set by hand, with TheIntroDB. A wrong submission gives everyone wrong markers, so it is stricter than a lookup. A marker is shared only when:
+
+- its file is in the Shoko VFS and Shoko links it to one AniDB episode, and to all of it. A file of two episodes, or one part of a split episode, is not shared;
+- animap states that the AniDB episode lands on one TheTVDB episode, or is one TMDB movie, that no other AniDB episode shares. A placement that rests only on Anime-Lists' default, Shoko's TMDB link and Silo's numbers are not used, so nothing is shared from other libraries, or when animap is off;
+- TheIntroDB confirms the place. The plugin asks it first where it would store the marker (`POST /map`, which stores nothing). A regular episode is named by its AniDB ID and must come out on animap's TheTVDB series. A special is named by its TheTVDB number and must come out as the very TheTVDB episode animap has.
+
+To turn it on:
+
+1. Enter a **TheIntroDB API key** in the plugin settings. Submissions are made under that account, and TheIntroDB records the plugin and the detector that timed the marker, such as `chapter:v1`, as their source.
+2. In **Providers → Marker providers**, turn on **Allow sharing with this provider** for **TheIntroDB (Shoko numbering)**. Leave it off for the stock provider, which would share Shoko episodes under the group's numbering.
+3. To have Silo share what it detects by itself, also turn on its automatic sharing for the provider. It sends local intros and credits at or above the confidence you set there, 0.95 by default. Silo never shares markers it got online.
+
+TheIntroDB allows 1,000 submissions a day, so a large library takes days; Silo goes on the next day. TheIntroDB asks to be contacted before a bulk submission, so do that before turning on automatic sharing for a large library. A marker that cannot be shared is recorded in Silo as invalid with the reason, and is offered again after 30 days.
 
 ### animap
 

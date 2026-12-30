@@ -96,10 +96,11 @@
       "type": "marker_provider.v1",
       "id": "theintrodb",
       "display_name": "TheIntroDB (Shoko numbering)",
-      "description": "Fetches intro, credits, recap and preview markers from TheIntroDB. A Shoko VFS episode is looked up where animap places its AniDB episode on TheTVDB, by its AniDB ID when animap does not know it, or else by the TMDB episode Shoko links it to, in that TMDB show's own season and episode numbering, instead of by its place in the Shoko group. Other episodes are looked up as Silo numbers them when that numbering is TVDB's or TMDB's, and movies by their IDs. It never submits markers.",
+      "description": "Fetches intro, credits, recap and preview markers from TheIntroDB. A Shoko VFS episode is looked up where animap places its AniDB episode on TheTVDB, by its AniDB ID when animap does not know it, or else by the TMDB episode Shoko links it to, in that TMDB show's own season and episode numbering, instead of by its place in the Shoko group. Other episodes are looked up as Silo numbers them when that numbering is TVDB's or TMDB's, and movies by their IDs. When you turn sharing on, it shares markers of Shoko files only, where animap states their AniDB episode lands.",
       "metadata": {
         "default_fetch_priority": 10,
-        "supports_contribution": false
+        "supports_contribution": true,
+        "default_contribute_enabled": false
       }
     },
     {
@@ -364,7 +365,7 @@
           {
             "key": "introdb_api_key",
             "label": "TheIntroDB API key (optional)",
-            "description": "Optional. A key from your theintrodb.org account raises the daily lookup budget for the TheIntroDB (Shoko numbering) marker provider. Lookups work without one.",
+            "description": "Optional. A key from your theintrodb.org account raises the daily lookup budget for the TheIntroDB (Shoko numbering) marker provider. Lookups work without one; sharing markers needs it.",
             "control": "ADMIN_FORM_CONTROL_PASSWORD",
             "secret": true
           },

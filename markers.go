@@ -123,15 +123,6 @@ type markerTarget struct {
 	algorithm string
 }
 
-// SubmitMarker is never called: the manifest declares the provider fetch-only.
-func (s *markerServer) SubmitMarker(context.Context, *pluginv1.SubmitMarkerRequest) (*pluginv1.SubmitMarkerResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "shokoanime: markers are not shared with TheIntroDB")
-}
-
-func (s *markerServer) GetMarkerProviderStats(context.Context, *pluginv1.GetMarkerProviderStatsRequest) (*pluginv1.MarkerProviderStatsResponse, error) {
-	return &pluginv1.MarkerProviderStatsResponse{}, nil
-}
-
 // target chooses how to ask TheIntroDB for the item. ok is false when the item
 // cannot be addressed without risking another episode's markers. byAniDB allows
 // a target by AniDB ID; without it, target gives the next way to ask.

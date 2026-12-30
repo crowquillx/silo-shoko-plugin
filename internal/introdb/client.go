@@ -1,5 +1,5 @@
 // Package introdb looks up playback markers in TheIntroDB's v4 API
-// (https://theintrodb.org). It only reads: the plugin never submits markers.
+// (https://theintrodb.org) and shares markers with it.
 package introdb
 
 import (
@@ -96,13 +96,18 @@ type Client struct {
 	http    *http.Client
 	now     func() time.Time
 
-	paceMu   sync.Mutex
-	nextSlot time.Time
+	paceMu    sync.Mutex
+	nextSlot  time.Time
+	nextWrite time.Time
 
 	cacheMu  sync.Mutex
 	cache    map[string]cacheEntry
 	inFlight map[string]*flight
 	blocked  time.Time
+	// mapped holds Map's answers, and keyRejected is until when the key is not
+	// tried again.
+	mapped      map[string]mapEntry
+	keyRejected time.Time
 }
 
 type cacheEntry struct {
@@ -229,7 +234,11 @@ func (c *Client) store(key string, media *Media, err error) {
 
 func (c *Client) fetch(ctx context.Context, target string, anidb bool) (*Media, error) {
 	for attempt := 0; ; attempt++ {
-		if err := c.pace(ctx); err != nil {
+		interval := anonymousInterval
+		if c.apiKey != "" {
+			interval = keyInterval
+		}
+		if err := c.pace(ctx, &c.nextSlot, interval); err != nil {
 			return nil, err
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -263,10 +272,7 @@ func (c *Client) fetch(ctx context.Context, target string, anidb bool) (*Media, 
 // read decodes one response, to a lookup by AniDB ID when anidb is set. retry
 // reports a server error worth trying again.
 func (c *Client) read(response *http.Response, anidb bool) (*Media, bool, error) {
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxResponseBody))
-		_ = response.Body.Close()
-	}()
+	defer closeBody(response)
 	jsonBody := isJSON(response.Header.Get("Content-Type"))
 	switch {
 	case response.StatusCode == http.StatusOK:
@@ -291,9 +297,10 @@ func (c *Client) read(response *http.Response, anidb bool) (*Media, bool, error)
 			// the episode is on no TheTVDB episode, both mean no markers.
 		}
 		return nil, false, nil
-	case response.StatusCode == http.StatusBadRequest && jsonBody && anidb:
-		// An episode number past those the mapping lists for the anime, or an
-		// anime the mapping does not state to be a film asked for as one.
+	case (response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusConflict) && jsonBody && anidb:
+		// An episode number past those the mapping lists for the anime, an
+		// anime the mapping does not state to be a film asked for as one, or,
+		// as a conflict, an episode that is several TheTVDB episodes.
 		return nil, false, ErrUnplaced
 	case response.StatusCode == http.StatusTooManyRequests:
 		after := retryAfter(response.Header, c.now())
@@ -306,8 +313,7 @@ func (c *Client) read(response *http.Response, anidb bool) (*Media, bool, error)
 			return nil, false, fmt.Errorf("introdb: daily lookup limit for this title reached; retry after %s", after)
 		}
 		return nil, false, &RetryError{RetryAfter: after, Message: fmt.Sprintf("introdb: rate or usage limit reached; retry after %s", after)}
-	case response.StatusCode == http.StatusForbidden && !jsonBody &&
-		(response.Header.Get("CF-Ray") != "" || strings.Contains(strings.ToLower(response.Header.Get("Server")), "cloudflare")):
+	case response.StatusCode == http.StatusForbidden && !jsonBody && fromCloudflare(response):
 		return nil, false, &RetryError{RetryAfter: blockedCooldown, Message: fmt.Sprintf("introdb: Cloudflare blocked the request; retry after %s", blockedCooldown)}
 	case response.StatusCode >= 500:
 		return nil, true, fmt.Errorf("introdb: HTTP %d", response.StatusCode)
@@ -317,19 +323,24 @@ func (c *Client) read(response *http.Response, anidb bool) (*Media, bool, error)
 	}
 }
 
-// pace waits for the next request slot.
-func (c *Client) pace(ctx context.Context) error {
-	interval := anonymousInterval
-	if c.apiKey != "" {
-		interval = keyInterval
-	}
+func closeBody(response *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxResponseBody))
+	_ = response.Body.Close()
+}
+
+func fromCloudflare(response *http.Response) bool {
+	return response.Header.Get("CF-Ray") != "" || strings.Contains(strings.ToLower(response.Header.Get("Server")), "cloudflare")
+}
+
+// pace waits for the request slot next holds and moves it on by interval.
+func (c *Client) pace(ctx context.Context, next *time.Time, interval time.Duration) error {
 	c.paceMu.Lock()
 	now := c.now()
-	slot := c.nextSlot
+	slot := *next
 	if slot.Before(now) {
 		slot = now
 	}
-	c.nextSlot = slot.Add(interval)
+	*next = slot.Add(interval)
 	c.paceMu.Unlock()
 	wait := slot.Sub(now)
 	if wait <= 0 {

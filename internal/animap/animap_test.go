@@ -48,7 +48,7 @@ func TestEpisodeReadingRule(t *testing.T) {
 		{"later in a run", 100, Regular, 2, lands(Placement{Series: 5000, Season: 1, Episode: 2}), true},
 		{"double episode", 100, Regular, 3, lands(Placement{Series: 5000, Season: 1, Episode: 3}, Placement{Series: 5000, Season: 1, Episode: 4}), true},
 		{"default", 100, Regular, 4, lands(Placement{Series: 5000, Season: 1, Episode: 5, Default: true}), true},
-		{"special in season 0", 100, Special, 1, lands(Placement{Series: 5000, Season: 0, Episode: 3}), true},
+		{"special in season 0", 100, Special, 1, lands(Placement{Series: 5000, Season: 0, Episode: 3, EpisodeID: 90003}), true},
 		{"special on another series", 100, Special, 2, lands(Placement{Series: 6000, Season: 0, Episode: 7}), true},
 		{"stated nowhere", 100, Credit, 1, Episode{TVDB: Nowhere}, true},
 		{"past last", 100, Regular, 5, Episode{}, false},
